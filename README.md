@@ -9,6 +9,8 @@
   <img src="docs/screenshots/board.png" width="880" alt="主界面">
 </p>
 
+> **English** — Look is a local AI video batch-production tool: turn a product image into a shoppable short video, with multi-instance task scheduling and workflow automation. It runs entirely on your own computer and calls no third-party APIs.
+
 ---
 
 ## 这是什么
@@ -41,7 +43,7 @@
 
 ## 快速开始（普通用户）
 
-1. 到 [Releases](../../releases) 下载最新版 `Look-portable-20261125.zip`
+1. 到 [Releases](../../releases) 下载最新版的 zip 包（认准最新版本号，无需安装、解压即用）
 2. **完整解压**到一个可写目录（例如 `D:\Look\`）
    - ⚠️ 不要在压缩包里直接双击
    - ⚠️ 不要放到 `C:\Program Files\`
