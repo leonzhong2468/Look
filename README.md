@@ -1,19 +1,19 @@
-# Look · 视频生成 + AI 多开管理器
+#Look · 视频生成 + AI 多开管理器
 
-<p align="center">
+<p对齐=“中心”>
   <b>把一张产品图，变成一条能投的带货片。</b><br>
-  <sub>Electron 桌面程序 · 本地运行 · 不调用任何第三方厂商 API · MIT 开源</sub>
+  <子>Electron 桌面应用 · 本地运行 · 不调用任何第三方厂商 API · MIT 开源</子>
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/board.png" width="880" alt="主界面">
+<p对齐=“中心”>
+  <图片src="docs/screenshots/board.png" 宽度="880" 备用图片="主界面">
 </p>
 
 ---
 
 ## 这是什么
 
-一个**完全跑在你自己电脑上**的 AI 视频工作台。它不是 AI 套壳，也不是 API 转售：
+一个**完全跑在你自己电脑上**AI 视频工作台。它不是 AI 外壳，也不是 API 转售：
 
 > 它就是一个「浏览器多开 + 网页自动化」工具 —— 帮你把**你自己的 AI 账号**用起来。
 > 你在网页上手动点一遍的流程，它替你点一百遍，而且多个号同时点。
@@ -29,24 +29,24 @@
 
 ## 界面
 
-| 账号矩阵 | AI 平台 |
+| 账号矩阵 |AI平台|
 |---|---|
 | <img src="docs/screenshots/accounts.png" width="420"> | <img src="docs/screenshots/platforms.png" width="420"> |
 
 | 新建任务 · 其他视频 |
 |---|
-| <img src="docs/screenshots/create_other.png" width="420"> |
+| <图片src="docs/screenshots/create_other.png" 宽度="420"> |
 
 ---
 
 ## 快速开始（普通用户）
 
-1. 到 [Releases](../../releases) 下载最新版 `Look-portable-20261125.zip`
-2. **完整解压**到一个可写目录（例如 `D:\Look\`）
+1. 到 [发布](../../发布文件) 下载最新版 `Look-portable-20261125.zip`
+2. **完整解压**到一个可写目录（例如 `D：看`）
    - ⚠️ 不要在压缩包里直接双击
-   - ⚠️ 不要放到 `C:\Program Files\`
+   - ⚠️ 不要放到 `C: 程序文件`
 3. 双击 `Look.exe`
-4. 账号矩阵 → **+ 添加账号** → 扫码登录你的 AI 账号
+4. 账号矩阵 → **+ 添加账号**→ 扫描二维码登录你的 AI 账号
 5. 新建任务 → 拖产品图 → 填商品名 → 创建并开始
 
 打不开？双击 `环境检测与修复.bat`，它会告诉你缺什么、并支持一键修复。
@@ -198,7 +198,7 @@ src/
 # 3. 需要改图标与版本信息：
 rcedit Look.exe --set-icon app.ico \
   --set-version-string "ProductName" "Look" \
-  --set-version-string "CompanyName" "Leon" \
+--set-version-string "CompanyName" "Leon" 
   --set-file-version "1.0.0.0" --set-product-version "1.0.0.0"
 # 4. 打 zip
 ```
@@ -221,7 +221,7 @@ rcedit Look.exe --set-icon app.ico \
 
 ## License
 
-[MIT](LICENSE) © 2026 Leon
+#Look · 视频生成 + AI 多开管理器
 
 ### 第三方内容
 
@@ -230,7 +230,7 @@ rcedit Look.exe --set-icon app.ico \
 | 来源 | 许可 | 用到了什么 |
 |---|---|---|
 | [`LearnPrompt/awesome-seedance`](https://github.com/LearnPrompt/awesome-seedance) | 模板策展 CC BY 4.0 / 仓库代码 MIT | 参考图身份锁、手持 UGC 相机缺陷词、第一人称开场与硬切声明、美食 ASMR 声音顺序、穿搭逐件锁、过程类不变量 |
-| [`dexhunter/seedance2-skill`](https://github.com/dexhunter/seedance2-skill) | MIT | @引用语法、高级运镜术语、景别词汇、避坑清单 |
+| [`dexhunter/seedance2-技能`](https://github.com/dexhunter/seedance2-skill) |麻省理工学院| @引用语法、高级运镜术语、景别词汇、避坑清单 |
 
 只提炼规则与词汇，不复制整段提示词原文；提炼明细与署名见
 [`src/skills/seedance-prompt/references/third-party-craft.md`](src/skills/seedance-prompt/references/third-party-craft.md)。
@@ -239,5 +239,4 @@ rcedit Look.exe --set-icon app.ico \
 
 ## 关于
 
-作者 Leon。本项目按 MIT 许可开源，有问题、想加功能、想改提示词，欢迎直接提 Issue / PR，
-也欢迎把改好的版本继续开源出去。
+作者 Leon。本项目按 MIT 许可开源，欢迎交流
