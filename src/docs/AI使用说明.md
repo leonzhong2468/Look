@@ -24,7 +24,7 @@
 | 项 | 值 |
 |---|---|
 | 软件名 | Look |
-| 版本 | 1.0.0 |
+| 版本 | 1.2.0 |
 | 作者 | Leon（交流微信：leon2468tutu） |
 | 形态 | Electron 43 桌面程序，**免安装绿色版**（解压即用，不写注册表） |
 | 授权 | MIT，源码完全公开、可改、可二次分发 |
@@ -67,24 +67,37 @@ Look/
    │  ├─ references/third-party-craft.md   第三方技法融合记录（来源 / 许可 / 署名 / 注入点）
    │  └─ references/video-formats.md       形态库（**由代码生成**，改代码后重跑脚本）
    ├─ _refs/                  第三方仓库原文留档（不参与运行，只在改技法时查证）
-   ├─ _t/                     开发期自检脚本（不参与运行，需要 Node.js），共 22 套
+   ├─ _t/                     开发期自检脚本（不参与运行，需要 Node.js），共 29 套
    │  ├─ cover.js                 133 个全类目样本回归：不许有商品掉进「通用商品」
    │  ├─ check-prompt.js          252 组抽样 + 42 组全形态矩阵 + 极端输入，0 错误才算改完
-   │  └─ gen-formats-doc.js       把 lib/formats.js 渲染成 video-formats.md
+   │  ├─ gen-formats-doc.js       把 lib/formats.js 渲染成 video-formats.md
+   │  ├─ golden.js check          黄金快照：244 组输入 × 14 个生成函数逐字比对 golden.json（改了提示词先跑它）
+   │  └─ test-nav-retry.js / test-workspace.js  页面加载超时、组织版误判、拒绝文本等真实事故回归
    └─ lib/
-      ├─ ext.js            ★ 任务流水线的 IPC 装配层：tasks:create/start/cancel/approve/…、自检、文档打开
-      ├─ pipeline.js       ★ 任务执行引擎：电商 runTask() / 其他视频 runOtherTask()
-      ├─ driver.js         豆包深度适配驱动（找输入框、传图、点发送、等出片、下载）
+      ├─ ext.js            ★ 任务流水线的 IPC 装配层：tasks:create/start/cancel/approve/…、自检、文档打开、平台开关过滤、调度范围、焦点锁
+      ├─ pipeline.js       ★ 任务执行引擎：电商 runTask() / 其他视频 runOtherTask()、能力调度、超时挂起换号
+      ├─ driver.js         豆包深度适配驱动（找输入框、传图、点发送、等出片、下载、版权·审核拒单应答）
       ├─ page-agent.js     注入豆包页面的探针（window.__DB，v23）：元素查找 / 可见性判定 / 取最后一条回复原文 / 图像验证 / 版权·审核拒单 / 出图跑偏
       ├─ generic-agent.js  通用平台驱动（非豆包平台用，方法名与 driver.js 完全一致）
       ├─ gen-agent.js      注入任意 AI 网页的通用探针（window.__GEN）：输入框 / 发送 / 上传 / 结果
-      ├─ prompt.js         ★ 提示词引擎：Seedance 三层骨架 + 20 形态带货脚本 + 「其他视频」请求组装
+      ├─ workbuddy-agent.js  ★ WorkBuddy 专用探针（window.__WB，v15，24 个接口）
+      ├─ workbuddy-driver.js ★ WorkBuddy 专用驱动（后台通道 + 临时前台上传通道）
+      ├─ prompt.js         ★ 提示词引擎：Seedance 三层骨架 + 20 形态带货脚本 + 穿戴引导 + 音频三档 + 「其他视频」请求组装
+      ├─ formats.js        ★ 形态引擎：20 种视频形态打分、26 个品类、99 条按品类适配、品类兜底与商品级纠偏（CAT_HINTS / REFINE）
+      ├─ forms/            ★ 商品形态库·常用品类层（按品类拆 12 个文件 + index，50 条；`ORDER` 顺序表决定优先级）
+      ├─ product-forms.js  商品形态库·长尾层（64 条：场景 / 道具 / 人物 / 细节 / 手部首动作 / 动作链 / 真实尺寸 / 禁忌…；与 forms/ 合并后共 114 条）
+      ├─ viral.js          ★ 爆款内容层：12 情绪 × 12 梗型 / 13 视觉钩子 / 24 文案钩子 / 8 条合规红线
       ├─ craft.js          第三方技法（参考图身份锁 / 相机缺陷词 / 设备年代词 / 运镜景别词表 / 各形态技法与避坑），按需注入
-      ├─ product.js        商品理解（按品类给场景/光线/动作链）
-      ├─ product-forms.js  各商品形态的真实动作链（按商品形态索引）
-      ├─ formats.js        ★ 形态引擎：20 种视频形态打分、26 个品类、21 类真实麻烦、品类兜底（CAT_HINTS / CAT_OVERRIDES / REFINE）
+      ├─ product.js        商品理解（按品类给场景/光线/动作链；识别顺序：类目锁 → 词库 → 词表 → 词根）
+      ├─ catalog.js        ★ 商品词库 18876 条真实叫法（最长命中优先 + Map 索引，单次匹配 <0.01ms）
+      ├─ catalog-fix.js    词库质量兜底（垃圾词 / 泛化词 / 归位 / 组合词守卫）
+      ├─ lexicon.js        词根层（修饰语 + 中心语素猜品类，给词表外的商品兜底）
+      ├─ footwear.js       鞋履判定唯一口径（拖鞋 / 凉拖 / 人字拖 / 鞋，其它模块不许再各写一套正则）
+      ├─ scene.js          ★ 现实生活逻辑：33 条专属规则 + 27 个品类映射，规定「这东西现实中出现在哪、怎么用」
+      ├─ wear.js           穿戴引导（12 个部位 × 7 字段：怎么穿 / 机位 / 落点 / 露多少 / 禁忌，穿戴类另有真人尺寸比例）
       ├─ fit.js            白底主图归一化（裁主体 → 补纯白画布，纯 nativeImage 实现）
       ├─ providers.js      ★ AI 平台注册表（内置豆包 + 用户自加平台 + 平台开关 active / filterByActive）
+      ├─ patch.js          ★ 更新补丁：zip 读写 + 补丁清单校验 + 白名单/路径拦截 + 语法预检 + 备份 + 幂等
       ├─ brief.js          跳过「提示词」环节时的简版描述（独立模块，纯 Node 可自检）
       ├─ bg.js             ★ 后台运行纯逻辑：电源闸门（有任务才挡系统挂起）/ 后台窗口分层 / 托盘任务文案
       ├─ verifygate.js     图像验证挂起名单（等用户 10 分钟 / 超时挂起换号 / 纯逻辑可直接自检）
