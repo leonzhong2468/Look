@@ -47,6 +47,7 @@ const CASES = [
   { n: '万圣节面具', cat: 'festival', wearPart: '面部', audio: 'sfx' },
   { n: '厨房围裙', cat: 'kitchen', wearPart: '全身', audio: 'bgm', noOutdoor: true },
   { n: '拖把扫把收纳架', cat: 'home', wearPart: '', audio: '' },
+  { n: '珍珠耳环', cat: 'jewelry', wearPart: '耳部', audio: 'bgm', earScale: true },
   { n: '蓝牙耳机', cat: 'digital', wearPart: '', audio: '' },
   { n: '某某牌神秘新物种', cat: '', wearPart: '', audio: '', unknown: true }
 ];
@@ -114,6 +115,15 @@ ok(r1.req.length <= 1250, `首条长度应 ≤1250 字（超过就该砍段，�
 // 音频行不能在首条出现两次（第 52 条自检发现的重复）
 ok((r1.req.match(/声音只要音效/g) || []).length <= 1, `「声音只要音效」在首条里只能出现一次（实际 ${(r1.req.match(/声音只要音效/g) || []).length} 次）`);
 ok(/穿戴[:：]/.test(r1.req) && !/使用顺序：/.test(r1.req), '穿戴类首条：有「穿戴」段、不重复「使用顺序」段');
+// 第 55 条：耳钉 / 耳环「太大」的真机反馈，首条必须有真人比例约束
+const earR = run('珍珠耳环', { audio: 'bgm' });
+ok(/耳钉直径约等于耳垂宽/.test(earR.req), '珍珠耳环首条必须写真人耳饰比例（用户实测太大）');
+
+// 第 60 条：现实逻辑（穿袜 → 穿鞋 → 出门这类生活常识）必须进首条，
+// 且不许退回第 59 条那种「全片只在 X 拍 / 场景纪律 / 最高优先级」的锁死措辞。
+ok(/现实逻辑：/.test(r1.req), '首条必须带「现实逻辑：」（袜子出门要穿鞋这类生活常识）');
+ok(/穿鞋/.test(r1.req) && /别光脚/.test(r1.req), '袜子首条必须写「出门要再穿鞋、别光脚或只穿袜踩地」');
+ok(!/全片只在|以场景纪律为准|场景纪律|最高优先级/.test(r1.req), '首条不许出现锁死措辞（全片只在…拍 / 场景纪律 / 最高优先级）');
 
 sec('4) 探针版本三处对齐');
 const promptSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'prompt.js'), 'utf-8');
@@ -128,7 +138,9 @@ ok(/'yes'/.test(plSrc) && /'unknown'/.test(plSrc) && /'no'/.test(plSrc), 'pipeli
 
 sec('5) 词库规模与性能');
 console.log(`  词库 ${catalog.size()} 条 · match 未知词耗时 ${(() => { const t0 = process.hrtime.bigint(); for (let i = 0; i < 1000; i++) catalog.match('完全不存在的商品名' + i); return (Number(process.hrtime.bigint() - t0) / 1e6 / 1000).toFixed(3); })()} ms/次`);
-ok(catalog.size() >= 10000, `词库应 ≥10000 条，实际 ${catalog.size()}`);
+ok(catalog.size() >= 18000, `词库应 ≥18000 条（第 56 / 62 条补公开类目表与质量审计），实际 ${catalog.size()}`);
+ok(catalog.match('蛛网发射器').cat === 'toy', '蛛网发射器 → 玩具');
+ok(catalog.match('牙膏牙刷收纳盒').cat === 'home', '牙膏牙刷收纳盒 → 家居');
 ok(catalog.duplicates().length === 0, `词库不应有跨类重复，实际 ${catalog.duplicates().length} 条`, JSON.stringify(catalog.duplicates().slice(0, 5)));
 
 sec('6) Look 独有：按形态的开场钩子 + 其他视频也认音频');

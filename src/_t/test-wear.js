@@ -50,7 +50,7 @@ console.log('1) 部位判定：鞋→脚、袜→小腿、面具→面部 …');
 console.log('2) 部位资料完整：动作 / 机位 / 位置 / 禁忌');
 {
   const keys = Object.keys(WEAR.PARTS);
-  ok('定义 11 个部位', keys.length === 11, keys.join(','));
+  ok('定义 11 个部位 + 1 个拖鞋变体（footOpen，无鞋带鞋舌）', keys.length === 12 && keys.indexOf('footOpen') >= 0, keys.join(','));
   const miss = [];
   for (const k of keys) {
     const p = WEAR.PARTS[k];
@@ -185,6 +185,17 @@ console.log('7) 界面：两个勾选项 + 互斥 + 落库');
   ok('新建任务时两个勾选默认都不勾', /\$\('fSfxOnly'\)\) \$\('fSfxOnly'\)\.checked = false/.test(UI_SRC));
   // 后端 tasks:create 是逐字段白名单复制 params，漏一行前端勾了也等于没勾（差点漏掉）
   ok('后端 tasks:create 白名单接了 audio', /audio: \(params\.audio === 'sfx' \|\| params\.audio === 'bgm'\)/.test(EXT_SRC));
+}
+
+// ---------- 第 55 条：耳钉 / 耳环真人比例（用户实测成片耳饰过大） ----------
+{
+  const w = WEAR.wearOf({ name: '珍珠耳环' });
+  ok('耳饰部位有真人比例约束', !!w && !!w.scale && /耳垂宽/.test(w.scale) && /下颌/.test(w.scale));
+  ok('本地提示词写入尺寸比例', WEAR.guideLines(w).some(l => /尺寸比例/.test(l)));
+  const brief = PR.buildVideoBrief({ name: '珍珠耳环' });
+  ok('首条穿戴段写入尺寸比例', /耳钉直径约等于耳垂宽/.test(brief.wear || ''));
+  const db = PR.buildDoubaoBrief({ name: '珍珠耳环' });
+  ok('AI 任务书写入尺寸比例', /尺寸比例：耳钉直径约等于耳垂宽/.test(db));
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

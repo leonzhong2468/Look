@@ -304,11 +304,11 @@ ok(comboDefault.length === 0,
 {
   const CATALOG = require('../lib/catalog');
   // 第 50 条：用户要求「继续扩充到上万」——数字只许涨，不许跌回去
-  ok(`商品词库 ≥ 10000 条（现 ${CATALOG.size()}）`, CATALOG.size() >= 10000, CATALOG.size());
+  ok(`商品词库 ≥ 18000 条（现 ${CATALOG.size()}，第 56 / 62 条补公开类目表与质量审计）`, CATALOG.size() >= 18000, CATALOG.size());
   {
     const st = CATALOG.stats();
-    ok(`人工整理的真实叫法 ≥ 3300 条（现 ${st.human}）`, st.human >= 3300, st.human);
-    ok(`材质/规格组合词 ≥ 9000 条（现 ${st.combo}）`, st.combo >= 9000, st.combo);
+    ok(`人工 + 公开类目词 ≥ 7000 条（现 ${st.human}）`, st.human >= 7000, st.human);
+    ok(`材质/规格组合词 ≥ 10000 条（现 ${st.combo}）`, st.combo >= 10000, st.combo);
     ok('单个品类不少于 400 条（长尾不会饿死某一类）',
       Object.values(st.per).every(n => n >= 400), JSON.stringify(st.per));
     // 上万条之后不能靠「逐条 indexOf」，否则每次识别都要几十毫秒
@@ -367,6 +367,26 @@ ok(comboDefault.length === 0,
   ok('renderLookHint 开头无条件固定首项', /if \(autoOpt && autoOpt\.textContent !== AUTO_LABEL\) autoOpt\.textContent = AUTO_LABEL;/.test(uiSrc));
   // 关键：无论反引号、单引号还是三元写法，只要出现「当前最匹配」动态改名就判失败
   ok('不许把下拉首项改成「当前最匹配」', !/当前最匹配/.test(uiSrc));
+
+  // ---------- 第 56 条：用户点名读不出的商品 ----------
+  const named = [
+    ['牙膏牙刷收纳盒', 'home'], ['牙刷收纳盒', 'home'], ['洗漱台收纳盒', 'home'],
+    ['蜘蛛侠蛛网发射器玩具', 'toy'], ['蛛网发射器', 'toy'], ['蜘蛛侠发射器', 'toy'], ['蛛网手套', 'toy']
+  ];
+  for (const [n, want] of named) {
+    const got = PRODUCT.analyze({ name: n }).cat;
+    ok(`「${n}」判成 ${want}`, got === want, got);
+  }
+  const brush = P.previewLook({ name: '牙膏牙刷收纳盒', sellingPoints: '收纳方便', duration: 15 });
+  ok('牙刷收纳盒自动匹配居家漫游，不是前后对比', brush.format.key === 'roomtour', brush.format.key);
+  const brushBrief = P.buildDoubaoBrief({ name: '牙膏牙刷收纳盒', sellingPoints: '收纳方便', duration: 15 });
+  ok('牙刷收纳盒任务书写清「洗手台收纳」本质',
+    /放在洗手台/.test(brushBrief) && /插进格位/.test(brushBrief) && !/脏与净的前后对比/.test(brushBrief));
+  const web = P.previewLook({ name: '蜘蛛侠蛛网发射器玩具', sellingPoints: '好玩', duration: 15 });
+  ok('蛛网发射器判成玩具且匹配情景段子', web.cat === 'toy' && web.format.key === 'skit', web.cat + '/' + web.format.key);
+  const webBrief = P.buildDoubaoBrief({ name: '蜘蛛侠蛛网发射器玩具', sellingPoints: '好玩', duration: 15 });
+  ok('蛛网发射器任务书写清「手腕角色扮演玩具」本质',
+    /戴在手腕上/.test(webBrief) && /软绳/.test(webBrief) && !/真发射器/.test(webBrief.split('不是真发射器')[0]));
   ok('认不出时提示行加 warn 标色', /class="mini\$\{r\.unknownCat \? ' warn' : ''\}"/.test(uiSrc));
 }
 
