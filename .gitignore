@@ -1,0 +1,47 @@
+# ---- Node ----
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+package-lock.json
+pnpm-lock.yaml
+
+# ---- 开发工具 ----
+.vscode/*
+!.vscode/settings.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- 构建产物 ----
+dist/
+out/
+build/
+release/
+*.asar
+electron-*/
+rcedit-x64.exe
+rcedit.exe
+
+# ---- 运行时数据（绝对不要提交）----
+userdata/
+Partitions/
+downloads/
+tasks/
+app-run.log
+app-run.old-*.log
+*.tmp
+crashpad/
+crashes/
+pending-cleanup.json
+
+# ---- 本地截图/调试 ----
+_shots/
+_real/
+_preview/
+*.png.bak
+_shot_*.png
+_probe_*.js
+list.json
+ws.txt
