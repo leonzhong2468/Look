@@ -8,17 +8,46 @@ const productLib = require('./product');
 const FMT = require('./formats');
 // 第三方 Seedance 技法（LearnPrompt / dexhunter，按需注入，见 lib/craft.js）
 const CRAFT = require('./craft');
+// 爆款内容层：钩子 / 梗型 / 情绪 / 节奏 / 合规（见 lib/viral.js）
+const VIRAL = require('./viral');
+// 穿戴引导层：鞋 / 袜 / 面具 / 手套 / 眼镜 / 首饰 / 围裙 这类商品要拍到
+// 「穿在对应部位上」的过程，见 lib/wear.js（第 50 条）
+const WEAR = require('./wear');
 
 // ---------- 用户原文消毒 ----------
-// 用户可能在卖点/补充要求里写「{sku} 三个颜色」这种带花括号的内容，
-// 它会被原样发给模型，还会被当成「没替换的占位符」——自检报错、模型也以为那里该填变量。
-// 换成全角括号：视觉上不变，语义上不再是占位符。
+// 两件事，缺一件都会让提示词脏掉：
+// ① 用户可能写「{sku} 三个颜色」这种带花括号的内容 —— 原样发出去会被当成「没替换的占位符」，
+//    自检报错、模型也以为那里该填变量。换成全角括号：视觉上不变，语义上不再是占位符。
+// ② 经常带全角空格、零宽字符、连续换行 —— 拼进提示词会把一段话拆成两行，模型当成两个要求。
 const deBrace = (s) => String(s == null ? '' : s).replace(/\{([a-zA-Z0-9_]{1,24})\}/g, '｛$1｝');
 const TEXT_KEYS = ['name', 'category', 'sellingPoints', 'audience', 'scene', 'logoText', 'extra', 'rerunFix', 'prompt'];
 function sanitizeInput(input = {}) {
-  const out = { ...input };
-  for (const k of TEXT_KEYS) if (typeof out[k] === 'string') out[k] = deBrace(out[k]);
+  const out = Object.assign({}, input);
+  for (const k of TEXT_KEYS) {
+    if (typeof out[k] !== 'string') continue;
+    out[k] = deBrace(out[k])
+      .replace(/[\u200b-\u200f\ufeff]/g, '')
+      .replace(/[\u00a0\u3000]/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\s*\n\s*/g, '\n')
+      .trim();
+  }
   return out;
+}
+
+/**
+ * 音频选项：界面上的「只要音效 / 只要背景音乐」（第 51 条）
+ * @returns {{mode:string, line:string}} mode: '' | 'sfx' | 'bgm'
+ */
+function audioOf(input = {}) {
+  const m = String(input.audio || '').toLowerCase();
+  if (m === 'sfx') {
+    return { mode: 'sfx', line: '声音只要音效：不放背景音乐，不要对白、口播、人声，只留现场真实音效（动作声、材质摩擦声、环境声）' };
+  }
+  if (m === 'bgm') {
+    return { mode: 'bgm', line: '声音只要背景音乐：铺一条干净的音乐，不要人声、不要口播，也不要环境杂音与音效点缀' };
+  }
+  return { mode: '', line: '' };
 }
 
 // ---------- 品类预设：场景、光线、人物、细节与兜底动作 ----------
@@ -233,6 +262,13 @@ const SIZES = {
   garden: '花盆口径 15-25cm、高 15-20cm；园艺铲长 25-30cm；与手掌、阳台栏杆比例一致',
   tool: '五金工具按实际规格：握柄长 10-15cm 贴合手掌、整机可单手握持或双手操作，不出现握不住的巨型工具',
   maternal: '母婴用品按实际尺寸：奶瓶高约 20cm、可单手握住；婴儿车长约 80-100cm；纸尿裤、口水巾与婴儿身体比例一致',
+  festival: '节庆服饰按真人尺码（帽高 30-40cm 自然下垂、裙长按身高）；装饰类：灯串 3-10m、装饰球直径 4-8cm、圣诞树 1.2-1.8m（到成人胸口以上）',
+  stress: '解压玩具按掌上尺寸：单品 5-8cm、正好一只手包住；按压类单颗 1-2cm，拇指一次能按到 2-3 颗；不能比手掌大，不能拍成真实电脑键盘的尺寸',
+  cleaning: '家清用品：瓶身 500ml、高 25-30cm 单手可提；凝珠直径 2-2.5cm 一颗一次；喷头雾化范围 10-15cm',
+  textile: '家纺按床与窗的真实尺寸：四件套被套 200×230cm、枕头 48×74cm、落地帘高 2.4-2.8m 且宽度为窗宽 1.5-2 倍；与床、窗、人的比例一致',
+  liquor: '酒水按标准瓶：750ml 瓶高约 30cm、直径 7.5cm；330-500ml 瓶高 20-25cm；高脚杯 20-23cm，倒酒不超过杯身三分之一',
+  book: '图书 32 开约 21×14cm、16 开约 26×18cm、厚 1-3cm 单手可持；A5 本 21×14cm；与手和桌面的比例一致',
+  gift: '礼盒常见 25×20×8cm 到 35×25×10cm，双手捧得住；不能比人的上半身还大；内容物按各自真实尺寸摆放',
   default: '按现实同类商品的真实尺寸出现，与手、人体、桌面等参照物的比例一致'
 };
 
@@ -240,7 +276,10 @@ const SIZES = {
 const PRESET_ALIAS = {
   appliance: 'home', sports: 'tool', pet: 'home', garden: 'home', toy: 'home',
   jewelry: 'beauty', eyewear: 'beauty', health: 'beauty',
-  office: 'digital', car: 'digital'
+  office: 'digital', car: 'digital',
+  // 第 39 条新增门类：借用光位与收尾最接近的那套（专属场景写在形态库里）
+  festival: 'home', stress: 'digital', cleaning: 'kitchen',
+  textile: 'home', liquor: 'food', book: 'digital', gift: 'home'
 };
 
 // 15 秒 8 镜基准节拍 —— 电商短视频节奏：钩子开场 → 揭示 → 卖点快切 → 使用 → 结果 → 定格
@@ -311,11 +350,11 @@ const HOOKS = {
   default: '商品被快速抛起接住 / 猛地抽走 / 被水冲到的一瞬间，有明确的速度感与冲击力，只拍到局部'
 };
 const HOOK_CATS = {
-  soft: ['home', 'apparel', 'pet', 'toy', 'maternal', 'sports'],
-  tech: ['digital', 'appliance', 'car', 'tool', 'office'],
-  clean: ['beauty', 'kitchen', 'garden', 'health'],
-  food: ['food', 'drinkware'],
-  shine: ['jewelry', 'eyewear']
+  soft: ['home', 'apparel', 'pet', 'toy', 'maternal', 'sports', 'textile', 'stress'],
+  tech: ['digital', 'appliance', 'car', 'tool', 'office', 'book'],
+  clean: ['beauty', 'kitchen', 'garden', 'health', 'cleaning'],
+  food: ['food', 'drinkware', 'liquor'],
+  shine: ['jewelry', 'eyewear', 'gift', 'festival']
 };
 function pickHook(p) {
   const form = (p && p.form) || '';
@@ -351,9 +390,7 @@ function fmtRange(a, b) {
   return `${f(a)}-${f(b)}s`;
 }
 
-// 片长决定镜头数：15 秒给满 8 拍；10 秒压成 6 拍；5 秒压成 4 拍。
-// 8 拍硬塞进 5 秒 = 每镜 0.6 秒，AI 视频里根本切不出来，写进提示词只会让模型乱跳。
-// 压缩不是「丢段落」：同一组里的动作与落点合并成一句，卖点一条都不少。
+// 把商品理解的结果整理成「拍摄时该怎么做」的四段动作
 const FLOW_PLAN = {
   8: [[0], [1], [2], [3], [4], [5], [6], [7]],
   6: [[0], [1], [2, 3], [4], [5, 6], [7]],
@@ -367,6 +404,7 @@ const STAGE_NAMES = ['开场钩子', '交代场景', '卖点一', '卖点二', '
 
 /**
  * 按片长把 8 拍压成 4/6/8 镜，返回每一镜的完整描述。
+ * 15s→8 镜、10s→6 镜、5s→4 镜：写死 8 镜的话，5 秒片子里每镜只有 0.6 秒，模型会自己砍段落。
  * @returns {{t0:number,t1:number,pct:string,name:string,act:string,land:string,camIdx:number}[]}
  */
 function shapeFlow(duration, filledActs, cams, lands) {
@@ -393,7 +431,6 @@ function shapeFlow(duration, filledActs, cams, lands) {
   });
 }
 
-// 把商品理解的结果整理成「拍摄时该怎么做」的四段动作
 function buildPlan(input, V) {
   // 商品库分类 + 语义纠偏（泳装/清洁剂/服饰鞋包这几类容易误判）
   const p = FMT.refineProduct(productLib.analyze(input), input);
@@ -429,20 +466,136 @@ function buildPlan(input, V) {
     : (preset.usage || '');
   const person = p.person || preset.person;
   const dress = (refined ? ((person && person.dress) || '') : (V.dress || (person && person.dress) || '')).trim();
-  // 这个品类真实会遇到的小麻烦：形态正文（情景段子开场）要引用它，
-  // 不引用的话睡袋的开场会写成「满地宠物毛 / 瓶盖拧不开」这种跟商品无关的举例。
-  const trouble = (() => {
-    try {
-      const c = FMT.conceive(input, input.variant);
-      return {
-        trouble_name: c.trouble.name,
-        trouble_setup: c.trouble.setup,
-        trouble_turn: c.trouble.turn,
-        trouble_after: c.trouble.after
-      };
-    } catch (e) { return {}; }
+  // 穿戴部位：形态标的优先（鞋=脚、面具=面部…），没标就按商品名兜底
+  const wear = (() => {
+    try { return WEAR.wearOf({ name: p.name, cat: p.cat, form: p.form, formLabel: p.formLabel, wear: p.wear }); }
+    catch (e) { return null; }
   })();
-  return { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, refined, trouble };
+  return { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, refined, wear };
+}
+
+/**
+ * 形态 + 调性的唯一决策入口（第 40 条）。
+ * 本地模板 / AI 代写任务书 / 界面实时预览都调它，三处永远是同一个答案。
+ * @param {object} input 任务参数
+ * @param {object} [product] buildPlan 已经算好的商品理解（避免重复 analyze 得到不同结果）
+ */
+function decideLook(input = {}, product = null) {
+  let p = product;
+  if (!p) {
+    try { p = FMT.refineProduct(productLib.analyze(input), input); } catch (e) { p = {}; }
+  }
+  const d = FMT.decide(input, input.variant);
+  const style = VIRAL.styleOf(input, p, d.format);
+  return { ...d, p, style };
+}
+
+/**
+ * 界面「视频形态」下拉框旁的实时预览：填商品名/卖点就能立刻看到自动匹配到哪种形态、什么调性。
+ * 只做判断、不落盘、不调模型，毫秒级返回。
+ */
+function previewLook(input = {}) {
+  const look = decideLook(input);
+  const f = look.format || {};
+  const s = look.style || {};
+  return {
+    ok: true,
+    auto: !!look.auto,
+    mode: look.mode,
+    format: { key: f.key || '', name: f.name || '', tag: f.tag || '', voice: !!f.voice },
+    style: {
+      emotionLabel: (s.emotion && s.emotion.label) || '',
+      trendLabel: (s.trend && s.trend.label) || '',
+      vhookLabel: (s.vhook && s.vhook.label) || '',
+      rhythmLabel: (s.rhythm && s.rhythm.label) || '',
+      reason: s.reason || ''
+    },
+    candidates: (look.candidates || []).map(c => ({
+      key: c.key, name: c.name, tag: c.tag, score: c.score
+    })),
+    reason: look.reason || '',
+    confidence: look.confidence || '',
+    // 认不出品类（cat === 'default'）：界面要明确提示「这是兜底，建议手动选」
+    unknownCat: !!look.unknownCat,
+    cat: look.cat || ''
+  };
+}
+
+/** 画风的一句话写法：本地提示词和首条视频请求共用，别再各写一套。 */
+function filmStyleText(format = {}) {
+  return format.energy === 'slow'
+    ? '电影级质感，光影讲究，允许留白'
+    : format.energy === 'handheld'
+      ? '手机/手持实拍质感，允许轻微抖动与对焦呼吸'
+      : '实拍商业质感，节奏利落';
+}
+
+/**
+ * 首条视频请求里的「拍法 / 商品 / 场景」三小段（第 42 条）。
+ *
+ * 为什么要有：首条原来只有「请生成一个…」+ 8 条镜头，而界面和写盘的那份提示词里
+ * 还有相机身份、画风、视频形态、品类与形态、用途、场景、人物、节奏 —— 两边差得太远，
+ * 出片就容易退化成「拿在手里转一圈」的产品展示片（用户 11-28 投诉「发给 ai 的
+ * 提示词过于简单了，和这一块儿的有点不符」）。
+ *
+ * 三条纪律，改的时候别破：
+ * - **不许出现【】标题**：一旦结构化，豆包会当成「写方案」的文本任务直接回绝；
+ * - 只搬「本地提示词里权重最高的那几项」，别把整份提示词塞进来（首条之后补长文
+ *   会被当新话题，参数卡消失）；
+ * - 品类认不出时不许硬编，老老实实只写商品名和用途。
+ */
+function buildVideoBrief(input = {}) {
+  input = sanitizeInput(input);
+  const duration = Number(input.duration) || 15;
+  const V = pickVariant(input.variant);
+  const { p, sceneFull, person, dress, steps, wear } = buildPlan(input, V);
+  const AUDIO = audioOf(input);
+  const look = decideLook(input, p);
+  const f = look.format || {};
+  const sceneIn = String(input.scene || '').trim();
+  const scene = sceneIn || sceneFull || '';
+  let purpose = '';
+  try { purpose = p.purpose || FMT.purposeOf(input, p) || ''; } catch (e) { purpose = ''; }
+  purpose = String(purpose).replace(/[。；;，,、\s]+$/, '');
+  // 穿戴类的用途后半段（「用之前先穿上 / 展开 / 挂好，看的是穿戴后的整体效果」）与下面的
+  // 「穿戴」段逐字重复，首条会因此涨到 1220 字。这里只取第一个逗号前的核心用途
+  // （"节日穿的装扮"、"厨房灶台做饭用"），既不丢场景信息也不啰嗦。
+  const purposeBrief = wear ? String(purpose).split(/[，,；;]/)[0] : purpose;
+  const catTxt = (p.catLabel && p.formLabel && p.catLabel !== p.formLabel)
+    ? `${p.catLabel} · ${p.formLabel}`
+    : (p.formLabel || p.catLabel || '');
+  const generic = !catTxt || /^通用商品/.test(catTxt);
+  const goodsName = p.name || input.name || '这件商品';
+  const personTxt = (person && person.age) ? `人物：${person.age}，穿${dress || '日常衣服'}，动作自然、不看镜头。` : '';
+  return {
+    format: `${f.name || ''}（${f.tag || ''}）`,
+    mood: `${look.style && look.style.emotion ? look.style.emotion.label : ''}`,
+    // 拍法：视频形态 + 相机身份 + 画风（对应本地提示词的【固定参数】头三行）
+    shoot: `拍法：这条按「${f.name || '第一人称实拍'}（${f.tag || '实拍版'}）」拍，不是产品展示片，是有人、有场景、有情节的短视频。相机是${FMT.lookOf(f)}；画风是真实拍摄，${filmStyleText(f)}，不做塑料感 3D、不做过度磨皮。`,
+    // 商品认知：对应【商品识别】那段，防止豆包按名字里的修饰词瞎猜
+    // 穿戴类有单独的「穿戴」段说明它是什么、怎么用，这里不再重复元指令（首条控字数）
+    goods: generic
+      ? `商品：画面里这件就是「${goodsName}」${purposeBrief ? `，${purposeBrief}` : ''}；一眼就要看出它是做什么用的。`
+      : (wear
+        ? `商品：画面里这件就是「${goodsName}」，属于${catTxt}${purposeBrief ? `，${purposeBrief}` : ''}。`
+        : `商品：画面里这件就是「${goodsName}」，属于${catTxt}${purpose ? `，${purpose}` : ''}；一眼就要看出它是做什么用的，别按名字里的修饰词瞎猜。`),
+    // 场景 / 人物：对应【创作要求】里的场景和人物设定
+    scene: scene ? `场景：${scene}。${personTxt}` : personTxt,
+    // 使用顺序：动作链错了整条片子就不可信。
+    // 穿戴类不出这段 —— wear.wear 本身就是「撑开袜口 → 套上脚尖 → 推到小腿」的动作链，
+    // 两段都发等于同一件事说两遍（首条会涨到 1450 字，豆包容易只记一半）。
+    steps: (steps && steps.length && !wear) ? `使用顺序：${steps.join(' → ')}，不能跳步、不能颠倒。` : '',
+    // 穿戴：鞋 / 袜 / 面具 / 手套 / 帽子 / 眼镜 / 首饰 / 围裙 必须拍到「穿上之后」
+    // 「至少两个镜头压到该部位」已由首条约束区统一强调，这里不重复（省 30 字）
+    wear: wear
+      ? `穿戴：这件东西要真的穿在${wear.label}（${wear.zone}）上——${wear.wear}；穿上后${wear.seat}。${wear.frame}。`
+      : '',
+    // 音频：只要音效 / 只要背景音乐（界面勾选项）
+    // 注意：首条里由 buildVideoRequest 的约束区统一发这一段，这里只给另外两处（写盘脚本 / 豆包任务书）用
+    audio: AUDIO.line ? `${AUDIO.line}。` : '',
+    // 镜头数必须和本地模板同一套：15s→8 镜、10s→6 镜、5s→4 镜
+    pace: (() => { const n = duration >= 12 ? 8 : (duration >= 8 ? 6 : 4); return `节奏：全片 ${duration} 秒，拆成 ${n} 个镜头，每镜约 ${(duration / n).toFixed(1)} 秒。`; })()
+  };
 }
 
 /**
@@ -462,7 +615,10 @@ function buildPrompt(input = {}) {
   // 用户的勾选项（不再写死）：不出现字幕 / 不出现台词
   const noText = input.noText !== false;      // 默认不出字幕
   const noVoice = input.noVoice !== false;    // 默认不出台词（界面勾选项可放开）
-  const { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, trouble } = buildPlan(input, V);
+  // 音频勾选：只要音效 / 只要背景音乐（第 51 条）。勾了就不写人声，也不写环境人声。
+  const AUD = audioOf(input);
+  const audioMode = AUD.mode;
+  const { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, wear } = buildPlan(input, V);
 
   const goods = p.core || p.name || '商品';
   const sellsLines = (p.sells || []).map(s => s.v);
@@ -471,8 +627,11 @@ function buildPrompt(input = {}) {
   const sell2 = sellParts[1] || sellsLines[1] || sell1;
   const sell3 = sellParts[2] || sellsLines[2] || sell2;
 
-  // 形态（导演层）：同一件商品每次重抽换一种叙事路子，避免八条片子一个样
-  const format = FMT.pickFormat(input, input.variant);
+  // 形态（导演层）+ 内容调性：一次决策，两个环节共用
+  // （以前 buildPrompt / buildScript / AI 代写任务书各算一遍，重抽或手动指定时经常对不上）
+  const look = decideLook(input, p);
+  const format = look.format;
+  const style = look.style;
   const cams = FMT.cameraOf(format);
   const acts = format.acts || [];
   const ctx = {
@@ -480,12 +639,14 @@ function buildPrompt(input = {}) {
     detail, hand, use, end, scene: sceneIn || sceneFull, light,
     cast: person ? `${person.age}，穿${dress}` : '真实日常穿着的主角',
     size, prop: p.prop || preset.prop || '',
-    endbit: (() => { try { return FMT.endbitOf(p.cat); } catch (e) { return '光影移动'; } })(),
-    ...trouble
+    endbit: (() => { try { return FMT.endbitOf(p.cat); } catch (e) { return '光影移动'; } })()
   };
-  const fillAct = (i) => FMT.fill(acts[i] || '', ctx).replace(/[。；;\s]+$/, '');
+  const tidyCn = (s) => String(s || '')
+    .replace(/([\u4e00-\u9fa5])\s+([\u4e00-\u9fa5])/g, '$1$2')
+    .replace(/\s+([，。；、：！？])/g, '$1');
+  const fillAct = (i) => tidyCn(FMT.fill(acts[i] || '', ctx)).replace(/[。；;\s]+$/, '');
+  // 内容调性已经由 decideLook 一并算好：形态决定「怎么拍」，调性决定「凭什么让人看完」。
   const allowVoice = !!format.voice && !noVoice;
-  // 镜头数跟片长走：15 秒 8 镜、10 秒 6 镜、5 秒 4 镜（5 秒塞 8 镜＝每镜 0.6 秒，切不出来）
   const lands = [
     '第一帧就有让人停下来的看点',
     '一眼看懂：这是什么地方、谁在用、用的是什么',
@@ -496,10 +657,10 @@ function buildPrompt(input = {}) {
     '结果清楚可见，不用解释',
     '最后半秒画面稳定、主体清晰'
   ];
+  // 4/6/8 镜压缩：15s→8 镜、10s→6 镜、5s→4 镜
   const flow = shapeFlow(duration, acts.map((_, i) => fillAct(i)), cams, lands);
-  // 开场钩子：形态精确匹配到这件商品时（耳机、吸尘器、窗帘、地毯…），
-  // 用它写的专属爆点覆盖形态的通用开场——那条比「一次干脆的操作」具体得多。
-  // 没精确匹配就保留形态自己的开场（段子形态此时已按品类填入了真实麻烦）。
+  // 开场钩子：形态精确匹配到这件商品时（耳机、吸尘器、窗帘、地毯…），用它写的专属爆点
+  // 覆盖形态的通用开场——那条比「一次干脆的操作」具体得多；没精确匹配就保留形态自己的开场。
   const hook = (() => { try { return pickHook(p); } catch (e) { return { key: '', text: '' }; } })();
   if (hook.key === 'form' && hook.text) flow[0].act = hook.text;
   // 每镜实际时长：按压缩后的镜数算，别再写死 1.6-2 秒
@@ -513,13 +674,13 @@ function buildPrompt(input = {}) {
 
   const lines = [];
 
-  // 结构：固定参数 → 创作要求 → 商品识别 → 参考素材 → 形态 → 时间轴 → 真实感 → 声音 → 约束 → 画质
+  // 结构：固定参数 → 创作要求 → 商品识别 → 参考素材 → 形态 → 8 镜时间轴 → 真实感 → 声音 → 约束 → 画质
   lines.push('【固定参数】');
   lines.push(`时长：${duration} 秒 / ${flow.length} 个镜头（平台若只支持固定档位，就用最接近且不短于它的档位，百分比段按整条片长等比铺满，不砍段落、不截断）`);
   lines.push(`比例：${ratio}（${/9:16|3:4|4:5/.test(ratio) ? '竖屏' : '横屏'}）`);
   lines.push('画面大小：1080p');
   lines.push(`相机身份（放在提示词最前，权重最高）：${FMT.lookOf(format)}`);
-  lines.push(`画风：真实拍摄${format.energy === 'slow' ? '，电影级质感，光影讲究，允许留白' : format.energy === 'handheld' ? '，手机/手持实拍质感，允许轻微抖动与对焦呼吸' : '，实拍商业质感，节奏利落'}，不做塑料感 3D、不做过度磨皮`);
+  lines.push(`画风：真实拍摄，${filmStyleText(format)}，不做塑料感 3D、不做过度磨皮`);
   lines.push(`视频形态：${format.name}（${format.tag}）—— 不是产品展示片，是带场景、有人物、有情节的短视频`);
   lines.push('');
   lines.push(`【本条主线】${storyline}。所有分镜都为这条主线服务，跟主线无关的镜头一律删掉。`);
@@ -532,7 +693,7 @@ function buildPrompt(input = {}) {
   if (sceneIn) reqLines.push(`· 指定场景：${sceneIn}。全片就在这个场景（或它的内外两个机位）里，不额外加无关地点。`);
   else reqLines.push(`· 场景：${sceneFull}（未指定时按商品类型自动匹配，并补足真实生活痕迹）`);
   reqLines.push(`· 时长与节奏：${duration} 秒，拆成 ${flow.length} 个镜头，每镜约 ${perShot} 秒；开场要有抓人的爆点，先抛效果、先演冲突、还是先给氛围由形态决定；人物什么时候入画跟着叙事走。`);
-  if (selling) reqLines.push(`· 必须让人看到的卖点：${selling}。每一条都要落到具体动作、场景或材质细节上，不能靠文字表达（对应哪一镜见下面的时间轴）。`);
+  if (selling) reqLines.push(`· 必须让人看到的卖点：${selling}。每一条都要落到具体动作、场景或材质细节上，不能靠文字表达。`);
   const keepClean = keepText.replace(/[「」“”"']/g, '').trim();
   if (keepText) reqLines.push(`· 必须保留的本体文字：「${keepClean}」——位置、大小、字体、颜色与 @图片1 完全一致，一个字都不改、不模糊、不被手或道具遮住。`);
   if (extra) reqLines.push(`· 补充要求：${extra}。这条是硬性约束，优先级高于下面的默认风格；与默认风格冲突时以这条为准。`);
@@ -551,38 +712,71 @@ function buildPrompt(input = {}) {
   if (steps.length) lines.push(`· 真实使用顺序：${steps.join(' → ')}`);
   lines.push('');
 
+  if (wear) {
+    // 穿戴类（鞋 / 袜 / 面具 / 手套 / 帽子 / 眼镜 / 首饰 / 围裙…）的卖点在「穿上之后对不对」，
+    // 只拿在手里转一圈等于没拍（用户实测反馈）。这里给方向和一个可执行机位，不下逐帧死命令。
+    lines.push(`【穿戴引导：这件商品要真的穿在${wear.label}上】`);
+    for (const l of WEAR.guideLines(wear, { goods, cast: person ? `${person.age} 的真人模特` : '真人模特' })) lines.push(l);
+    lines.push('');
+  }
+
   lines.push('【参考素材】');
   // 身份锁：必须继承 / 不得继承 / 跨镜保持（提炼自 LearnPrompt 的 reference identity lock）
   for (const l of CRAFT.refLockLines()) lines.push(l);
   if ((Number(input.imageCount) || 1) > 1) {
     lines.push('@图片2 起：同一件商品的其他角度 / 细节实拍。多图之间只是角度差别，不是多件商品——不要把不同图里的包装、配件、颜色拼成图里没有的东西。');
   }
+  lines.push('注意：成片构图不必和这张图一样，但画面里拍到的必须真的是这件商品。');
   lines.push('');
 
   lines.push(`【本条片子的形态：${format.name}】`);
-  lines.push(`为什么用这个形态：${FMT.whyOf(format, ctx)}。`);
+  const pickWhy = look.auto
+    ? `自动匹配理由：${look.reason}`
+    : (look.mode === 'manual' ? '用户在界面上指定了这个形态，按它执行' : '按这件商品现编的真实生活场景');
+  lines.push(`为什么用这个形态：${FMT.whyOf(format, ctx)}。${pickWhy}。`);
   lines.push(`世界与光线：${format.world}。`);
   if (person) lines.push(`人物设定：${person.age}，穿${dress}；表情和动作自然真实，不演、不看镜头（除非形态本身是口播采访类）。`);
   lines.push(`镜头语言：${format.energy === 'slow' ? '稳定、缓慢、敢留白，一个镜头只做一件事' : format.energy === 'handheld' ? '手持跟拍为主，允许一次失焦再对上，像朋友随手拍的' : '机位跟着动作走，硬切衔接，拒绝匀速平铺'}。`);
+  lines.push('');
+
+  // ---- 内容调性：同一种形态可以拍成治愈的、发疯的、优越感的、仪式感的 ----
+  lines.push(`【内容调性：${style.emotion.label} × ${style.trend.label}】`);
+  lines.push(`为什么是这一套：${style.reason}。`);
+  lines.push(`观众要的情绪：${style.emotion.want}——这不是文案，是画面要给出的感受。`);
+  lines.push(`情绪怎么演出来：${style.emotion.act}。`);
+  lines.push(`梗型怎么用：${style.trend.how}；落到画面：${style.trend.act}。`);
+  lines.push(`节奏模型：${style.rhythm.label}——${style.rhythm.how}。`);
+  lines.push(`这一条的忌讳：${style.emotion.risk}；${style.trend.ban}。`);
   lines.push('');
 
   lines.push(`【时间轴分镜】${flow.length} 个镜头、每镜约 ${perShot} 秒，硬切衔接；全片不许出现「静止摆拍的空镜」，也不许变成产品目录式的逐个展示`);
   for (let i = 0; i < flow.length; i++) {
     const f = flow[i];
     const cam = cams[f.camIdx] || cams[cams.length - 1];
-    lines.push(`${f.pct}（${f.name}）：${cam.shot}｜${cam.move}。${f.act}。落点：${f.land}。`);
+    // 第一镜把视觉钩子写死在镜头描述里：只写在上面「分镜纪律」里，模型经常会漏。
+    // 新形态的 acts[0] 本身就是一个完整钩子，再叠加会出现「一镜两套矛盾动作」；
+    // 老形态的 acts[0] 是通用描述，必须把视觉钩子补进镜头里，否则模型会漏。
+    // 已经命中商品级专属钩子（hook.key==='form'）时不再叠加，否则又是两套动作。
+    const actTxt = (i === 0 && format.hookInActs !== true && hook.key !== 'form')
+      ? `${f.act}；这一镜必须就是这个视觉钩子：${style.vhook.text}`
+      : f.act;
+    // 穿戴类：前半段每镜带一句部位引导（不是硬指令，让模型自己补细节）
+    const wearHint = (wear && i <= 4) ? `（${WEAR.shotHint(wear, i)}）` : '';
+    lines.push(`${f.pct}（${f.name}）：${cam.shot}｜${cam.move}。${actTxt}。${wearHint}落点：${f.land}。`);
   }
   lines.push('');
   lines.push('【节奏参考】以上百分比是参考节奏，可以按这条片子的叙事微调；硬要求只有两条：每一镜都有动作或变化，观众随时知道自己在看什么。');
   lines.push('');
   lines.push('【分镜纪律】（不满足就会出废镜，逐条自检）');
   lines.push('· 商品或它的使用结果必须在前 3 秒内出现（可以是局部特写），不要等到中段才亮货。');
+  // 新形态的第 1 镜动作本身就是钩子，这里要和镜头描述说同一件事，不能各说一套
+  lines.push(`· 第 1 个镜头必须就是这个视觉钩子，一帧都不能省：${flow[0].act}。`);
   lines.push('· 每镜只承担一个主动作；相邻两镜至少在景别 / 机位角度 / 人物关系里变一项，不许连续两镜同景别同机位。');
   lines.push('· 一个动作链只在一镜里完整发生：前一镜不得提前出现动作完成后的状态（前一镜已拆开包装、后一镜又拍拆包装＝穿帮）。');
   lines.push('· 禁四类拍不出来的写法：①两个主体精确配合的交互（对抛、击掌、碰杯特写）②心理描写（"犹豫""意识到""想起了"）③否定式动作（"没接住""不理他"）④一镜内三步以上的手部动作链。遇到就换成"实际发生的画面"，或拆成两镜。');
   if (allowVoice) lines.push('· 有人声的镜头：情绪按「触发 → 身体先反应 → 面部克制」三拍写，不写"他很惊讶""很满意"这类终态词。');
   lines.push('· 最后两镜里给一次自然的行动引导动作（手指向画面下方、把商品递向镜头），不做口播喊话、不出现"点击下方"字样。');
-  if (!allowVoice && !(input.noAmbient === true)) {
+  if (!allowVoice && !(input.noAmbient === true) && !audioMode) {
     lines.push('· 街道、店内、菜市场、地铁这类公共场景必须有真实人声底噪（别人在说话、远处有人喊），但听不清内容，不许发展成能听懂的对话。');
   }
   lines.push('');
@@ -613,8 +807,21 @@ function buildPrompt(input = {}) {
   // 但真实场景里没有一点点人声反而假。只有显式勾了「连背景人声也不要」才全禁。
   const noAmbient = input.noAmbient === true;
   const ambientSrc = (() => { try { return FMT.ambientOf(format); } catch (e) { return ''; } })();
-  if (allowVoice) {
+  if (audioMode === 'sfx') {
+    // 只要音效：没有音乐、没有人声，声音全部来自画面里的动作与材质
+    lines.push(`${soundBase}。只要音效：全片不放背景音乐，没有对白、没有口播、没有人声，只留现场真实音效——动作声、材质摩擦声、环境声，声音跟着画面里的每一下动作走。`);
+  } else if (audioMode === 'bgm') {
+    // 只要背景音乐：一条干净的音乐铺满，关掉现场声与人声
+    lines.push(`${soundBase}。只要背景音乐：铺一条干净、节奏稳的音乐，关掉现场环境声、音效点缀与人声；音乐的情绪和剪辑点对齐，不要在镜头里突然断。`);
+  } else if (allowVoice) {
     lines.push(`${soundBase}。人声要求：口语、短句、像随口说的，一镜不超过一句；不念参数、不念价格、不喊口号、不出现"最"字类绝对化用语。`);
+    // 允许口播时，给一句能直接用的开场钩子（占位符先填成真实信息，填不满就不给）
+    const hookLine = String(style.hook.line || '')
+      .replace(/\{goods\}/g, goods)
+      .replace(/\{pain\}/g, sell1 || '这件小事')
+      .replace(/\{crowd\}/g, audience || p.audience || '家里有娃的人')
+      .replace(/\{num\}/g, sell1 || '一个月');
+    if (!/[{}]/.test(hookLine)) lines.push(`· 开场第一句可以直接用这个钩子（${style.hook.kind}）：${hookLine}——只念这一句，不要接着念卖点。`);
     if (!noAmbient && ambientSrc) lines.push(`· 背景人声：${ambientSrc}——可以有人在小声说话、远处有人喊，真实、断断续续，但不抢主体。`);
   } else if (noAmbient) {
     lines.push(`${soundBase}。全片无人声：没有台词、没有口播、没有旁白，连背景人声也不要，只保留环境音与音效。`);
@@ -633,6 +840,8 @@ function buildPrompt(input = {}) {
   if (p.ban) lines.push(`· 本形态专属禁忌：${p.ban}。`);
   const fmtBan = noText ? format.ban : String(format.ban || '').replace(/画面内不出现任何可读文字|画面内无可读文字|不出现可读文字/g, '允许出现简洁字幕，但不得遮挡商品与人物动作');
   lines.push(`· 本条形态的禁忌：${fmtBan}。`);
+  // 合规红线：广告法 + 平台规则。写在提示词里，模型才不会自己加"最好/第一/根治"这类词。
+  lines.push(`· 合规红线（逐条自查，违反任何一条整条片子作废）：${VIRAL.complianceLines().join('；')}。`);
   if (extra) lines.push(`· 额外硬性要求（优先级最高）：${extra}。`);
   lines.push('· 同一场景内的连续性：背景、道具数量、光源方向、色温保持稳定；快切只换机位，不改变空间关系，拆下的部件留在原位。');
   lines.push('· 画面无卡顿、无闪烁、无跳帧；商品不悬空、不变形、不出现第二个同款。');
@@ -652,8 +861,19 @@ function buildPrompt(input = {}) {
     full: lines.join('\n'),
     meta: {
       preset: p.cat, duration, ratio, name: p.name, beats: flow,
+      wear: wear ? wear.key : '', audio: audioMode || 'default',
       variant: V.key, variantTag: V.tag,
-      format: { key: format.key, name: format.name, tag: format.tag, voice: !!format.voice },
+      format: {
+        key: format.key, name: format.name, tag: format.tag, voice: !!format.voice,
+        auto: !!look.auto, mode: look.mode, why: look.reason,
+        candidates: (look.candidates || []).map(c => ({ key: c.key, name: c.name, score: c.score }))
+      },
+      style: {
+        emotion: style.emotion.key, emotionLabel: style.emotion.label,
+        trend: style.trend.key, trendLabel: style.trend.label,
+        vhook: style.vhook.key, vhookLabel: style.vhook.label,
+        rhythm: style.rhythm.label, reason: style.reason
+      },
       product: { cat: p.catLabel, form: p.formLabel, core: p.core, confidence: p.confidence, worn: !!p.worn, steps }
     }
   };
@@ -666,9 +886,10 @@ function buildScript(input = {}) {
   const V = pickVariant(input.variant);
   const duration = Number(input.duration) || 15;
   const ratio = input.ratio || '9:16';
-  const { p, sceneFull, light, size, detail, hand, use, end, pose, steps, person, dress, trouble } = buildPlan(input, V);
+  const { p, sceneFull, light, size, detail, hand, use, end, pose, steps, person, dress, wear, trouble } = buildPlan(input, V);
   const goods = p.core || p.name;
-  const format = FMT.pickFormat(input, input.variant);
+  const look = decideLook(input, p);
+  const format = look.format;
   const cams = FMT.cameraOf(format);
   const selling = (input.sellingPoints || '').trim();
   const sellParts = selling ? selling.split(/[，,；;、\n]+/).map(s => s.trim()).filter(Boolean) : [];
@@ -699,9 +920,17 @@ function buildScript(input = {}) {
   const noVoiceS = input.noVoice !== false;
   const voiceS = !!format.voice && !noVoiceS;
   out.push(`视频形态：${format.name}（${format.tag}）${voiceS ? ' · 有同期人声' : ' · 无台词'}`);
+  // 调性一行：验收时一眼看出这条片子"想给观众什么情绪"，而不是只有画面描述
+  const styleS = look.style;
+  out.push(`内容调性：${styleS.emotion.label} × ${styleS.trend.label}　｜　开场钩子：${styleS.vhook.label}　｜　节奏：${styleS.rhythm.label}`);
+  out.push(`之所以这么定：${styleS.reason}`);
+  if (look.auto) out.push(`形态是怎么选的：自动匹配 · ${look.reason}`);
+  else if (look.mode === 'manual') out.push('形态是怎么选的：界面上手动指定（调性已按这个形态自动适配）');
   out.push(`相机身份：${FMT.lookOf(format)}`);
   const ambS = input.noAmbient === true ? '无人声' : '保留听不清内容的背景人声';
-  out.push(`字幕：${noTextS ? '不出现字幕/文字' : '允许简洁字幕'}　｜　台词：${voiceS ? '允许口语短句' : `无清晰台词（${ambS}）`}`);
+  const AUDS = audioOf(input);
+  out.push(`字幕：${noTextS ? '不出现字幕/文字' : '允许简洁字幕'}　｜　台词：${AUDS.mode ? (AUDS.mode === 'sfx' ? '只要音效（无人声、无音乐）' : '只要背景音乐（无人声）') : (voiceS ? '允许口语短句' : `无清晰台词（${ambS}）`)}`);
+  if (wear) out.push(`穿戴部位：${wear.label}（${wear.zone}）——${wear.wear}；${wear.frame}`);
   out.push(`为什么这样拍：${FMT.whyOf(format, ctx)}`);
   out.push(`真实尺寸：${size}`);
   if (steps.length) out.push(`动作逻辑：${steps.join(' → ')}`);
@@ -721,7 +950,7 @@ function buildScript(input = {}) {
     out.push(`　　${b.name}：${b.act}`);
   }
   out.push('');
-  out.push(`声音：${format.sound}`);
+  out.push(`声音：${AUDS.line || format.sound}`);
   out.push(`真实感：${(format.reality || []).join('；')}`);
   // 提示词里写了「设备感」，脚本这边也要对得上，验收时才不会一边手机随手拍、一边电影布光
   const gearS = CRAFT.gearOf(format);
@@ -739,7 +968,8 @@ function buildClips(input = {}) {
   const V = pickVariant(input.variant);
   const ratio = input.ratio || '9:16';
   const { p, preset, sceneFull, light, size, detail, hand, use, end, person, dress, trouble } = buildPlan(input, V);
-  const format = FMT.pickFormat(input, input.variant);
+  const look = decideLook(input, p);
+  const format = look.format;
   const cams = FMT.cameraOf(format);
   const selling = (input.sellingPoints || '').trim();
   const sellParts = selling ? selling.split(/[，,；;、\n]+/).map(s => s.trim()).filter(Boolean) : [];
@@ -781,6 +1011,7 @@ function buildClips(input = {}) {
 
 /** 图片处理指令（一步到位版：去字 + 白底 + 高清） */
 function buildImagePrompt(input = {}) {
+  input = sanitizeInput(input);
   const keep = (input.logoText || '').trim();
   const lines = [
     '请直接编辑我发的这张产品图（图生图），输出一张新的图片，不要只给文字方案、不要重新画一件产品。',
@@ -812,7 +1043,7 @@ function buildImagePrompt(input = {}) {
 
 /**
  * 「AI 代写提示词」用的任务书。
- * 约束和本地模板完全一致（镜头数按片长 / 开头是钩子 / 别穿帮 / 卖点落到动作上 / 人群场景贴合），
+ * 约束和本地模板完全一致（8 镜快节奏 / 开头是钩子 / 别穿帮 / 卖点落到动作上 / 人群场景贴合），
  * 区别只是：分镜正文由豆包自己写，本地不预设动作链。
  */
 function buildDoubaoBrief(input = {}) {
@@ -832,6 +1063,11 @@ function buildDoubaoBrief(input = {}) {
   try { plan = buildPlan(input, pickVariant(input.variant)); } catch (e) { plan = null; }
   const p = (plan && plan.p) || {};
   const audFinal = audience || p.audience || '';
+  // AI 代写不再自己从 20 个形态里盲选：和本地模板共用同一次决策（形态 + 调性），
+  // 否则「本地写 A、AI 写 B」，重抽或换来源时用户看到的是两套东西（第 40 条）。
+  const look = decideLook(input, p);
+  const styleB = look.style;
+  const pickedFmt = look.format;
   const ranked = (() => { try { return FMT.rankFormats(input).slice(0, 3); } catch (e) { return FMT.FORMATS.slice(0, 3); } })();
   // 镜头数与本地模板严格一致：15s→8 镜、10s→6 镜、5s→4 镜。
   // 两边不一致的话，同一件商品「AI 代写」和「本地模板」出来的片子结构会完全不同。
@@ -839,8 +1075,8 @@ function buildDoubaoBrief(input = {}) {
   const shots = `${shotCount} 个`;
   const per = duration / shotCount;
   const perRangeB = `${(per * 0.85).toFixed(1)}-${(per * 1.1).toFixed(1)}`;
-  const allNames = FMT.FORMATS.map(f => f.name).join(' / ');
   const imgCount = Number(input.imageCount) || 0;
+  const allNames = FMT.FORMATS.map(f => f.name).join(' / ');
 
   const lines = [];
   lines.push('你是资深短视频导演，也是 Seedance 视频提示词工程师。请为下面这件商品设计一条真正适合它的短视频，并写出可直接用于视频生成的提示词。');
@@ -864,10 +1100,22 @@ function buildDoubaoBrief(input = {}) {
   lines.push('· 萌宠主角：让宠物当主角，它的真实反应就是使用证明；适合宠物用品、家居、玩具。');
   lines.push('· 旅拍场景：海边、山野、公路，商品是旅伴；适合泳装、防晒、户外、运动。');
   lines.push('· 教程三步：三步演示完，购买阻力就没了；适合美妆、厨具、工具、数码。');
-  const wantedFmt = input.formatKey && input.formatKey !== 'free'
-    ? FMT.FORMATS.find(f => f.key === input.formatKey) : null;
-  if (wantedFmt) lines.push(`【本次指定形态】${wantedFmt.name}——用户在界面上已经选定，不要换别的形态，但要把它的逻辑用到位（${wantedFmt.why || ''}）。`);
-  if (input.formatKey === 'free') {
+  lines.push('· 抽象发疯：反逻辑的动作配一张一本正经的脸，观众先笑再看商品；适合解压玩具、搞怪小物、平价新奇品。');
+  lines.push('· 热梗复刻：借一个大家都熟的"结构"（正经质感讲小事、身份反差、循环鬼畜），不是复刻某条视频；适合快消、食品、饮品。');
+  lines.push('· 剧情反转：前 3 秒像在看别的事，中段反转，看完才发现是广告；完播率高，适合清洁、家居、救场类商品。');
+  lines.push('· 节日仪式：先把氛围做起来（布置、点亮、挂好），商品在情绪最高点出现；适合节庆服饰、礼盒、装饰。');
+  lines.push('· 堆量开箱：一整箱、一整排、一把抓起来，"量"本身就是说服力；适合文具、饰品、多件套、囤货型商品。');
+  lines.push('· 答疑打假：直接回答"这是不是智商税"，用同条件对比把阻力拆掉；适合清洁、个护、家电、工具。');
+  // 形态：和本地模板共用同一次决策。自动模式给「结论 + 两个备选」，避免 AI 从 20 个里盲选；
+  // 手动模式锁死，不许换——用户已经选了，AI 再改就是和用户对着干。
+  if (look.mode === 'manual') {
+    lines.push(`【本次指定形态】${pickedFmt.name}（${pickedFmt.tag}）——用户在界面上已经选定，**不要换别的形态**，但要把它的逻辑用到位（${pickedFmt.why || ''}）。`);
+  } else if (look.mode === 'auto') {
+    const alts = (look.candidates || []).slice(1, 3).map(c => `${c.name}（${c.tag}）`);
+    lines.push(`【本次形态已由引擎判定】${pickedFmt.name}（${pickedFmt.tag}）——${pickedFmt.why || ''}`);
+    lines.push(`判定依据：${look.reason}。就按这个形态写，不要退回产品展示片。`);
+    if (alts.length) lines.push(`如果（且只有）你确信换一种明显更适合这件商品和这群人，只能从这三个里选：${pickedFmt.name} / ${alts.join(' / ')}；换了必须在第一行写清换成哪个、为什么。`);
+  } else if (look.mode === 'free') {
     const c = FMT.conceive(input, input.variant);
     lines.push('【本次构想方向 · 参考骨架，可以改得更好】用户要的是"按这件商品现编一段真实生活"，不是套模板。引擎已经构想了一版：');
     lines.push(`· 生活场景：${c.motif.name}——${c.motif.where}`);
@@ -890,41 +1138,75 @@ function buildDoubaoBrief(input = {}) {
   lines.push('');
   lines.push('【商品】');
   lines.push(`· 商品名：${p.name || input.name || '（未填）'}`);
-  if (p.catLabel) lines.push(`· 品类：${p.catLabel}${p.formLabel ? ' · ' + p.formLabel : ''}（画面里必须一眼看出是这一件，不要按名字里的修饰词乱猜）`);
+  // 第 49 条：词库没认出品类时，别把「通用商品」当结论喂给豆包，
+  // 而是让它先当导演做第一步判断 ——「这是什么、靠什么用」。
+  const unknownCat = !p.cat || p.cat === 'default';
+  if (unknownCat) {
+    lines.push('· 品类：**词库没认出这件商品**。请你先看参考图和商品名里的中心词，判断它到底是什么、靠什么用（是穿戴 / 收纳 / 清洁 / 工具 / 装饰…），再决定拍法；判断结论写进第一行形态说明里，不要按名字里随便一个修饰词乱猜。');
+  } else if (p.catLabel) lines.push(`· 品类：${p.catLabel}${p.formLabel ? ' · ' + p.formLabel : ''}（画面里必须一眼看出是这一件，不要按名字里的修饰词乱猜）`);
   else if (input.category) lines.push(`· 品类：${input.category}`);
-  const purposeB = p.purpose || (() => { try { return FMT.purposeOf(input, p); } catch (e) { return ''; } })();
+  const purposeB = (() => { try { return FMT.purposeOf(input, p); } catch (e) { return ''; } })();
   if (purposeB) lines.push(`· 它是做什么的：${purposeB}（画面必须按这个用法出现，别按名字瞎猜）`);
   if (plan && plan.size) lines.push(`· 真实尺寸感：${plan.size}`);
   if (plan && plan.steps && plan.steps.length) lines.push(`· 真实使用顺序：${plan.steps.join(' → ')}`);
   lines.push('');
+  if (plan && plan.wear) {
+    // 穿戴类：这几条是「方向 + 一个机位」，具体怎么演交给豆包（略微偏引导，不写死）
+    const w = plan.wear;
+    lines.push(`【穿戴引导：这件商品要穿在${w.label}上】`);
+    lines.push(`· 谁穿在哪：真人模特，商品要真的穿在${w.label}（${w.zone}）上，不是拿在手里展示。`);
+    lines.push(`· 怎么穿：${w.wear}——这个「对上位置」的动作至少给一个完整镜头。`);
+    lines.push(`· 位置要对：${w.seat}。`);
+    lines.push(`· 怎么拍这个部位：${w.closeup}；${w.frame}。`);
+    lines.push(`· 不能错：${w.ban}。`);
+    lines.push('');
+  }
   lines.push('【需求表】');
   if (audFinal) lines.push(`· 目标人群：${audFinal}（人物的年龄、气质、穿着、所处环境都要贴合这群人）`);
   if (selling) lines.push(`· 必须让人看到的卖点：${selling}（每条都要落到动作、场景或材质上，不能靠字幕或口播硬说）`);
   if (sceneIn) lines.push(`· 指定场景：${sceneIn}（全片就在这个场景或其内外机位，不额外加无关地点）`);
   if (keepText) lines.push(`· 必须保留的本体文字：${keepText}（位置、大小、字体、颜色与参考图完全一致，一个字都不改）`);
   if (extra) lines.push(`· 补充要求：${extra}（硬性约束，优先级高于下面的默认风格）`);
-  if (rerunFix) lines.push(`· 本次重抽修正要求：${rerunFix}（**最高优先级**，这是上一版没拍好需要改的地方，所有镜头设计都要先满足它${wantedFmt ? '' : '；同时换一种与前几版不同的形态'}）`);
+  if (rerunFix) lines.push(`· 本次重抽修正要求：${rerunFix}（**最高优先级**，这是上一版没拍好需要改的地方，所有镜头设计都要先满足它${look.mode !== 'manual' ? '；同时换一种与前几版不同的形态/场景' : ''}）`);
   lines.push(`· 时长与画幅：${duration} 秒 / ${ratio} 竖屏 / 1080p`);
   lines.push(`· 字幕：${noText ? '不出现任何字幕与画面文字' : '允许简洁字幕（1-2 行短句，不遮挡商品与人物面部）'}`);
   const noAmbB = input.noAmbient === true;
+  const AUDB = audioOf(input);
+  if (AUDB.mode) lines.push(`· 声音：${AUDB.line}（这是硬要求，写【声音】那段时必须按它来，不要自己加人声或音乐）`);
   lines.push(`· 台词：${noVoice
     ? (noAmbB ? '全片无台词、无口播，连背景人声也不要，只保留环境音与音效'
               : '不要清晰可懂的台词、口播、旁白；但街道/店内/邻居这类场景要保留听不清内容的背景人声，别把环境做成真空')
     : '按形态决定：口播/街采/段子/教程类可以说口语短句，其他形态不写台词'}`);
   lines.push('');
-  lines.push('【本地判断的三个候选形态】（按这件商品的品类与卖点自动打分，优先从这三个里选；如果你认为有更合适的，可以换，但要说明理由）');
+  // 内容调性：形态决定"怎么拍"，调性决定"凭什么让人看完"。写脚本时先定调性，再排镜头。
+  // 这里的调性就是 decideLook 的结果，和本地模板完全同一套；AI 不许换。
+  if (styleB) {
+    lines.push(`【内容调性】本片调性已定：${styleB.emotion.label} × ${styleB.trend.label}（${styleB.vhook.label}开场）——不要换成别的调性，也不要把片子写成中性的产品展示。`);
+    for (const l of VIRAL.briefLines(styleB)) lines.push('· ' + l);
+    lines.push('');
+  }
+
+  lines.push(look.mode === 'auto'
+    ? '【本地判断的三个候选形态】（按商品 + 卖点 + 人群打分；已替你选定第一个，另两个只在你有更强理由时替换，并要在第一行说明）'
+    : (look.mode === 'free'
+      ? '【形态参考】（这次要现编生活场景，不要把下面的形态当模板套，只用来理解常见的拍法边界）'
+      : '【形态参考】（本地按商品 + 卖点打的分；只能用来理解「为什么这么拍」，不要换掉上面已经定好的形态）'));
   ranked.forEach((f, i) => lines.push(`${i + 1}. ${f.name} —— ${f.why}`));
   lines.push('');
   // 第三方技法注入 AI 代写任务书：只给技法与避坑，不规定开场与结构（见 lib/craft.js）
   for (const c of CRAFT.briefLines(input, ranked, !noVoice)) lines.push(c);
   lines.push('');
   lines.push('【硬性要求】');
-  lines.push(`1. 第一行必须是「【形态】形态名 —— 一句话说明为什么这个形态最适合这件商品和这群人」。`);
+  lines.push(look.mode === 'auto'
+    ? `1. 第一行必须是「【形态】${pickedFmt.name} —— 一句话说明为什么它最适合这件商品和这群人」；只有按上面的规则换了备选形态，才写你实际用的那个名字和理由。`
+    : (look.mode === 'free'
+      ? '1. 第一行必须是「【形态】自由构想 —— 一句话说明你编的这段生活场景为什么适合这件商品」。'
+      : `1. 第一行必须是「【形态】${pickedFmt.name} —— 一句话说明为什么它最适合这件商品和这群人」，形态名必须一字不差，不许换。`));
   lines.push(`2. 镜头数：${shots}，按「镜头 1 … 镜头 N」逐条写，每条一句话，写清「画面主体 + 具体动作 + 机位/运镜 + 光线 + 声音」，不要写"高级感""电影感"这类形容词充数。`);
   lines.push('3. 必须有真实世界：真实场景、真实人物、真实环境音。不要白底、不要影棚、不要产品原地转圈、不要逐个展示配件。');
   lines.push('4. 开场 3 秒必须有钩子：冲突、反差、悬念、结果先行、利益点，任选其一，由形态决定；不要用"大家好今天给大家介绍"这种开头。');
-  lines.push('5. 卖点只能靠画面表达：每条卖点都要落到一个具体动作或材质细节（例：「24 小时保温」→ 拧开杯盖冒热气；「防滑」→ 手推杯身纹丝不动），不许用字幕、贴片代替。有几条卖点就安排几个镜头，并在该镜里写清它证明了哪一条。');
-  lines.push(`6. 节奏跟着形态走：每镜 ${perRangeB} 秒、硬切为主；真实手持形态允许一次停顿和一次失焦；电影感形态可以慢，但必须每一镜都有信息。`);
+  lines.push('5. 卖点只能靠画面表达：每条卖点都要落到一个具体动作或材质细节（例：「24 小时保温」→ 拧开杯盖冒热气；「防滑」→ 手推杯身纹丝不动），不许用字幕、贴片代替。有几条卖点就安排到几个镜头上，不许只在最后一镜贴一句。');
+  lines.push(`6. 节奏跟着形态走：快节奏形态每镜 ${perRangeB} 秒、硬切；真实手持形态允许一次停顿和一次失焦；电影感形态可以慢，但必须每一镜都有信息。`);
   lines.push(noVoice
     ? '7. 全片不写台词、不写口播、不写人声，只写环境音与音效（用户已勾选"不出现台词"）。'
     : '7. 允许有台词：街采、段子、手持实测、教程这几类写 1-4 句口语短句（像真人随口说的，不念参数、不喊口号、不用"最"字）；其他形态写环境音与音效，不写人声。');
@@ -932,7 +1214,7 @@ function buildDoubaoBrief(input = {}) {
   lines.push(noText
     ? '9. 画面里不出现任何可读文字（无字幕、无标题、无价格、无水印）；街景招牌、屏幕内容用景深或角度避开。'
     : '9. 允许简洁字幕：1-2 行短句，位置避开商品主体与人物面部；不出现价格、促销角标与水印。');
-  lines.push('10. 收尾：最后一镜落在商品或使用结果上，画面稳定，不淡出到黑场；收尾方式由这条片子的内容决定，不必与开场呼应。');
+  lines.push(`10. 收尾：最后 0.8-1 秒落在商品或使用结果上，画面稳定，不淡出到黑场；收尾方式由这条片子的内容决定，不必与开场呼应。`);
   lines.push('11. 商品或它的使用结果必须在前 3 秒内出现（可以是局部）；中段不要靠空镜拖延。');
   lines.push('12. 分镜纪律：每镜只承担一个主动作；相邻两镜至少在景别/机位/人物关系里变一项；一个动作链只在一镜里完整发生，前后镜不得提前出现完成态。');
   lines.push('13. 禁四类拍不出来的写法：两个主体精确配合的交互、心理描写（"犹豫/意识到"）、否定式动作（"没接住"）、一镜内三步以上的手部动作链；遇到就换成实际发生的画面或拆成两镜。');
@@ -949,7 +1231,7 @@ function buildDoubaoBrief(input = {}) {
   lines.push('【输出格式】');
   lines.push('第 1 行：【形态】形态名 —— 为什么适合；');
   lines.push('第 2 行：【固定参数】时长 / 比例 / 画幅 / 画风；');
-  lines.push('之后写【分镜】，逐条列出镜头 1..N，每条一行，写清 画面 + 动作 + 机位 + 光线 + 声音；');
+  lines.push('之后写【分镜】，逐条列出镜头 1..N；');
   lines.push('最后写【声音】【一致性锁】【约束条件】各一段（一致性锁一句话：商品与 @图片1 的形态、比例、颜色、Logo、材质、包装文字、配件数量严格一致）。');
   lines.push('全文纯文本，不要用 markdown 代码块，不要加任何解释性开场白，不要给多套方案让我选。');
   return lines.join('\n');
@@ -1040,6 +1322,10 @@ function buildOtherRequest(input = {}) {
   const extra = String(input.extra || '').trim();
   const noText = input.noText !== false;
   const noVoice = input.noVoice !== false;
+  // 声音取向（第 51 条）：界面上这两个勾选在两个任务类型里都可见，
+  // 所以「其他视频」也必须认，否则勾了等于没勾。
+  const AUD = audioOf(input);
+  const audioMode = AUD.mode;
   // 按 Seedance 规范补全：用户只写一句想法时，把镜头结构 / 约束 / 画质补齐，
   // 让模型按百分比分镜铺满时长，而不是自由发挥出一条“PPT 式平移”。
   // 规范来源见 skills/seedance-prompt/（SKILL.md + OVERRIDE.md）。
@@ -1058,11 +1344,6 @@ function buildOtherRequest(input = {}) {
   lines.push('');
   lines.push('【规格】');
   lines.push(`· 画幅：${ratio === '16:9' ? '横屏 16:9' : ratio === '1:1' ? '方形 1:1' : '竖屏 9:16'}`);
-  if (k.needRef) {
-    lines.push(k.out === 'video'
-      ? '· 参考图：@图片1 就是这条片子的画面依据（当首帧用），主体外观、颜色、材质、场景关系以它为准'
-      : '· 参考图：@图片1 就是参考依据，主体外观、颜色、材质、相对位置以它为准；改的只是我上面要求的那些');
-  }
   lines.push(k.out === 'video'
     ? `· 时长：约 ${dur} 秒；用你当前可用的档位，不要为空档位停下来问我`
     : '· 尺寸：用你当前可用的最高清档位');
@@ -1070,9 +1351,13 @@ function buildOtherRequest(input = {}) {
     lines.push(noText
       ? '· 画面内不放字幕、不放可读文字、不放水印'
       : '· 允许极少量字幕，但不要遮挡主体');
-    lines.push(noVoice
-      ? '· 不要口播、不要旁白；保留真实环境音即可'
-      : '· 可以有人声，但自然、短句，不念广告词');
+    if (audioMode === 'sfx') lines.push('· ' + AUD.line);
+    else if (audioMode === 'bgm') lines.push('· ' + AUD.line);
+    else {
+      lines.push(noVoice
+        ? '· 不要口播、不要旁白；保留真实环境音即可'
+        : '· 可以有人声，但自然、短句，不念广告词');
+    }
   }
   lines.push('');
   if (expand) {
@@ -1092,7 +1377,11 @@ function buildOtherRequest(input = {}) {
       lines.push('· 主体外观全片一致：颜色、材质、比例、配件数量不跳变，不穿模、不多肢、手指五指正常');
       lines.push('· 运动连续：不跳帧、不突然加速、不变形；镜头运动只有一种主方向（推 / 拉 / 摇 / 跟，选一个）');
       lines.push(noText ? '· 画面里不出现任何可读文字：招牌、包装、屏幕、水印、字幕全部避开或用景深虚化' : '· 文字只允许极少量，且不遮挡主体');
-      lines.push(noVoice ? '· 不出现口播、旁白、对白；保留真实环境音' : '· 人声自然、短句，不像广告口播');
+      lines.push(audioMode === 'sfx'
+        ? '· 声音只留现场音效：无人声、无旁白、无背景音乐'
+        : (audioMode === 'bgm'
+          ? '· 声音只留一条干净的音乐：无人声、无旁白、无环境杂音'
+          : (noVoice ? '· 不出现口播、旁白、对白；保留真实环境音' : '· 人声自然、短句，不像广告口播')));
       lines.push('· 真实物理：有重量、有惯性、落地有反馈；不做漂浮、不做塑料感 3D');
       lines.push('');
       lines.push('【画质风格】真实摄影质感，自然光为主，浅景深，轻微颗粒；不过度磨皮、不锐化过度');
@@ -1121,6 +1410,7 @@ function buildOtherRequest(input = {}) {
 module.exports = {
   buildPrompt, buildScript, buildClips, buildImagePrompt,
   buildDoubaoBrief, cleanDoubaoPrompt, isUsableDoubaoPrompt,
+  decideLook, previewLook, buildVideoBrief, filmStyleText,
   pickPreset, pickVariant, PRESETS, BEATS, CLIPS, VARIANTS, SIZES,
   FORMATS: FMT.FORMATS, rankFormats: FMT.rankFormats, pickFormat: FMT.pickFormat,
   buildOtherRequest, OTHER_KINDS

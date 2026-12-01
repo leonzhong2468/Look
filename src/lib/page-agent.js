@@ -1,7 +1,42 @@
 // 页面内代理：注入到豆包页面，提供查找/探测/输入能力
-// v14：新增 lastAiText()（取豆包最后一条回复的原文，保留换行，供「AI 代写提示词」读取）
+// v15：新增「豆包工作」组织版识别 /「当前界面不能生成视频」拒绝文本 / 视频参数确认卡识别；
+//      修正注入守卫（原来写死 v===11，而实际 v 早已是 14，导致每次 js() 都重建 DB、
+//      把 said/answered 去重状态清空 → 自动确认每 45s 重复发、idleAbort 永不触发）。
+// v16（11-27 12:00 一轮，未对外发布过，等同于首次上线）：
+//      ① videoConfirmCard() 放宽按钮文案并加「整页可见按钮」兜底 —— 真机上
+//         「已点确认生成」一直是 0 次，参数卡按钮挂在卡片外节点时旧实现永远找不到，
+//         只能回文字确认，豆包不认 → 反复弹卡空等十几分钟。
+//      ② 新增 videoOffTrack()：豆包把「生成视频」当成「商品咨询」来答
+//         （材质/价格/购买关键词/同款推荐）时识别出来，交给上层重开对话重发。
+// v17（11-28 17:00，发送太快/发送失败止损）：
+//      ① 新增 aiLen()：最后一条豆包回复的正文字数 —— 流式输出中会一直变大，
+//         用来判断「这一轮到底说完没有」。真机上确认语顶在豆包吐字中间发，
+//         会被直接丢弃（消息旁边挂红感叹号），而编辑器已被清空 → 旧逻辑误判「已提交」。
+//      ② 新增 sendFailed()：只认「我自己最后一条消息」附近的失败标记
+//         （失败文案 / 重试入口 / 红色小图标），不扫正文，避免误判豆包话术。
+// v18（11-28 17:30，额度核对）：新增 quotaBanner() —— 「今日视频生成免费额度已用完」的
+//      横幅是对话里的系统提示块，既不是 message_text_content 也不一定是最后一条消息，
+//      旧 quotaExhausted() 只看 lastMsg 会漏（侧栏显示「在线」，调度继续派任务）。
+// v19（11-28 17:35，图片没跟着消息发出去）：新增 lastMineHasImage() —— 我发出去的那条消息
+//      里到底带没带图。真机：过完图像验证继续跑，输入区的图没了，消息只剩文字，
+//      豆包把「请编辑这张图」当成商品咨询回了一整页卖点。
+// v20（11-28 17:40，附件闭环）：新增 composerThumbSrcs() —— 只认「输入框容器里」的缩略图。
+//      thumbSrcs() 的范围是「输入框上方 320px 内的所有小图」，页面里的商品图/资料配图
+//      也会被算成上传成功（真机上报「缩略图 3 张」，其实一张都没挂上）。
+// v21（11-28 17:45，版权拒单）：新增 copyrightBlock() —— 豆包回
+//      「生成的视频可能涉及版权限制，请更换输入内容后重试」时认出来，
+//      由上层回一句「我有此产品的版权，你生成就行了」继续（用户明确：产品版权是自己的）。
+// v22（11-30 09:50，「图片明明发出去了却判定没发出去」）：
+//      真机 09:45 连续 4 个图片任务全部报「图片始终没跟着消息发出去」，但失败截图里
+//      图就挂在对话区右上角、豆包还回了「我会以你上传图中间的刷子产品为准」= 图确实到了。
+//      两层根因：① lastMineHasImage() 取「最后一条消息」，而提交后豆包的回复也在这套
+//      [data-testid=send_message] 里 → 拿到的永远是 AI 的回复，里面自然没图；
+//      ② 豆包的图渲染在文字气泡**外面**（气泡上方独立块，甚至贴消息区右边缘），
+//      只查气泡内部永远查不到。现在：用 needle（我们自己写的指令片段）从后往前定位
+//      「我那条消息」，查它自己 + 它的消息行；另新增 chatImages() 数「整个对话区的大图」，
+//      由上层用「提交前后数量差」作为第二重证据（不依赖任何气泡结构）。
 (() => {
-  if (window.__DB && window.__DB.v === 11) return;
+  if (window.__DB && window.__DB.v >= 23) return;
 
   const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
   const vis = e => {
@@ -40,8 +75,154 @@
   }
 
   const DB = {
-    v: 14,
+    v: 23,
     norm,
+
+    /**
+     * 识别「豆包工作」组织版工作台。
+     * 关键：个人版新版也有「新工作任务/工作台/资料库」侧栏，所以侧栏词不能当判据。
+     * 真正的区分点是：
+     *   组织版 —— 左上品牌「豆包工作」、slogan「豆包工作，让 AI 帮你干活」、
+     *             输入框「发消息或创建任务…」、底栏「云电脑/项目/技能/插件」、无「视频生成」入口
+     *   个人版 —— 左上品牌「豆包」、有「新对话」、底栏「视频生成/图像生成/PPT 生成」、
+     *             输入框「发消息或按住空格说话…」
+     * 只要页面出现「视频生成」技能入口，就一律判个人版（个人版绝不能误杀）。
+     * @returns {{kind:string,sig:string[],url:string}|null}
+     */
+    workspace() {
+      const txt = norm(document.body && document.body.innerText || '');
+      const phs = [...document.querySelectorAll('[data-placeholder],[placeholder]')]
+        .map(e => String(e.getAttribute('data-placeholder') || e.getAttribute('placeholder') || ''))
+        .filter(Boolean);
+      // 个人版反证：出现视频/图像生成技能入口，或「发消息…说话」输入框 → 直接判个人版
+      const personalSkill = /(^|\s|·)(视频生成|图像生成|PPT\s*生成|帮我写作)(\s|$|·)/.test(txt)
+        || [...document.querySelectorAll('button,[role=button],span,div')].some(e => {
+          const t = norm(ownText(e) || e.getAttribute('aria-label') || '');
+          return t === '视频生成' || t === '图像生成';
+        });
+      if (personalSkill) return null;
+      if (phs.some(p => /发消息或按住空格说话|发消息\.\.\.|按住空格说话/.test(p))) return null;
+
+      const sig = [];
+      if (/豆包工作[，,]?\s*让\s*AI\s*帮你干活|让\s*AI\s*帮你干活/.test(txt)) sig.push('slogan');
+      if (/豆包工作\s*[›>»]|豆包工作\s*AI/.test(txt)) sig.push('brand');
+      if (phs.some(p => /发消息或创建任务|创建任务/.test(p))) sig.push('composer');
+      if (/新工作任务/.test(txt) && /工作台/.test(txt) && /自动任务|定时任务/.test(txt)) sig.push('sidebar');
+      if (/云电脑/.test(txt) && /使用技能|@添加资料/.test(txt)) sig.push('workbar');
+      if (sig.length < 2) return null;
+      return { kind: 'workspace', sig, url: String(location.href || '').slice(0, 160) };
+    },
+
+    /** 组织版左上角「豆包工作 ⌄」切换入口（点了才能选个人空间），找不到返回 null */
+    workspaceSwitch() {
+      const pool = [...document.querySelectorAll('button,[role=button],a,div,span')];
+      for (const e of pool) {
+        if (!vis(e)) continue;
+        const t = norm(ownText(e) || e.innerText || '');
+        if (/^豆包工作/.test(t) && t.length <= 12) return { ...rectInfo(e), text: t };
+      }
+      return null;
+    },
+
+    /** 切换菜单里的「个人空间 / 个人版 / 退出工作台」入口 */
+    personalSwitch() {
+      const pool = [...document.querySelectorAll('button,[role=button],a,div,span,li')];
+      for (const e of pool) {
+        if (!vis(e)) continue;
+        const t = norm(ownText(e) || e.innerText || e.getAttribute('aria-label') || '');
+        if (/^(个人空间|个人版|切回个人|回到个人|退出工作台|退出组织|个人账号)$/.test(t)) {
+          return { ...rectInfo(e), text: t };
+        }
+      }
+      return null;
+    },
+
+    /** 豆包明确拒绝「当前界面不能生成视频」的原文（用于立即止损，别再空等 20 分钟） */
+    videoRefusal() {
+      const t = String((this.lastMsg() || {}).t || '');
+      const tail = norm(document.body && document.body.innerText || '').slice(-700);
+      const src = (t + ' ' + tail).replace(/\s+/g, ' ');
+      if (!src) return null;
+      const pats = [
+        /不能直接触发视频生成/, /没办法直接生成并输出视频成片/, /无法直接调用视频生成能力/,
+        /视频生成需要在豆包的视频生成功能入口/, /需要(进入|到).{0,12}视频生成(功能|入口)/,
+        /复制到支持文生视频的生成工具/, /(当前|这个)对话界面不能/,
+        /我(目前)?(没办法|无法|不能).{0,12}(直接)?(生成|输出).{0,8}(视频成片|成片)/
+      ];
+      const hit = pats.find(p => p.test(src));
+      return hit ? { pattern: String(hit), excerpt: src.slice(-260) } : null;
+    },
+
+    /** 视频生成参数确认卡（模型/时长/比例…确认后我再开始生成视频）上的确认按钮 */
+    /**
+     * 豆包把「生成视频」的请求当成「商品咨询」来答了。
+     * 11-27 真机：奶蛙抽象勺子、衣架两个任务，豆包回的是
+     * 「材质：大多是陶瓷款…要不要我帮你找这个勺子的购买关键词？价格一般是多少？」
+     * 「同款高匹配电商推荐 销量 9142…」—— 全是商品分析 + 购物建议，没有参数卡、
+     * 没有出片。这种跑偏在同一个对话里很难纠正，只能重开新对话重发。
+     * 只在「页面确实没有参数卡 / 没有生成中」时才判跑偏，避免误伤正常回复。
+     */
+    videoOffTrack() {
+      // 图像验证弹层挡着时不能判跑偏：那时消息根本没发出去，页面上的旧文字不是
+      // 这一轮的回答。先由上层处理验证，别把「没发出去」误判成「豆包跑偏」。
+      let vb = null;
+      try { vb = this.verifyBlock ? this.verifyBlock() : null; } catch (e) {}
+      if (vb && vb.on) return null;
+      const body = norm(document.body && document.body.innerText || '');
+      if (/视频生成参数确认|确认后.{0,6}再开始生成|生成中|预计等待|生成好后/.test(body)) return null;
+      const m = this.lastMsg();
+      const t = norm((m && m.t) || '');
+      if (!t) return null;
+      const pats = [
+        /要不要我帮你(找|推荐|搜)/,
+        /购买关键词/,
+        /我帮(你|您)(搜|找)一下/,
+        /同款.{0,6}(推荐|链接|商品|店铺)/,
+        /价格一般是多少/,
+        /有哪(些|几个)品牌/,
+        /(容易|怎么)(清洗|保养|清洁|打理)吗/
+      ];
+      for (const re of pats) if (re.test(t)) return { excerpt: t.slice(-160) };
+      return null;
+    },
+
+    videoConfirmCard() {
+      // 参数确认卡上的「确认生成」类按钮。
+      // 11-27 真机：旧实现只在 `[data-testid=receive_message]` 最后一条里找、还要求按钮
+      // 文字完全等于固定词表且长度 ≤12，结果一次都没点中过（日志「已点确认生成」= 0），
+      // 每次都退化成回文字确认，豆包不认 → 反复弹同一条参数卡直到空等十几分钟。
+      // 现在：① 先按原逻辑找卡片内按钮；② 找不到就在整页可见按钮里按文案兜底
+      // （参数卡的按钮有时挂在卡片外的底部操作条上，不属于那条消息节点）。
+      const RE = /^(确认生成|确认生成视频|确认并生成|同意并生成|同意并继续|确认，生成|开始生成|立即生成|继续生成|确认|确定|同意|继续)$/;
+      const hit = (root, strict) => {
+        if (!root || typeof root.querySelectorAll !== 'function') return null;
+        const btns = [...root.querySelectorAll('button,[role=button],span[class*=button],div[class*=button],a,[tabindex]')];
+        for (const b of btns) {
+          const label = norm(b.innerText || (b.getAttribute && (b.getAttribute('aria-label') || b.getAttribute('title'))) || '');
+          if (!label || label.length > 16 || !RE.test(label)) continue;
+          const r = b.getBoundingClientRect();
+          if (!r || r.width < 30 || r.height < 16) continue;
+          if (typeof vis === 'function' && !vis(b)) continue;
+          // 只有「整页兜底」时才排除侧栏/顶栏的同名按钮（卡片内是明确节点，不过滤）
+          if (strict && (r.top < 40 || r.left < 60)) continue;
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), label };
+        }
+        return null;
+      };
+      const cards = [...document.querySelectorAll('[data-testid=receive_message]')];
+      const last = cards[cards.length - 1];
+      if (last) {
+        const t = norm(last.innerText || '');
+        if (/视频生成参数确认|确认后.{0,6}再开始生成|确认以下参数|请确认/.test(t)) {
+          const r = hit(last, false);
+          if (r) return r;
+        }
+      }
+      // 兜底：页面上确实有参数确认卡，才在整页里找确认按钮
+      const bodyTxt = norm(document.body && document.body.innerText || '');
+      if (!/视频生成参数确认|确认后.{0,6}再开始生成|确认以下参数/.test(bodyTxt)) return null;
+      return hit(document.body, true);
+    },
 
     rects(text, opts) {
       opts = opts || {};
@@ -156,6 +337,35 @@
         if (r.width > 120) return; // 结果大图不算
         if (r.y < cy - 320 || r.y > cy + 80) return;
         out.push(src.slice(0, 80));
+      });
+      return out;
+    },
+
+    /**
+     * 只认「输入框容器里」的缩略图（v20，严格版）。
+     * 从输入框元素往上爬到「还算是输入区」的那一层（高度不超过半屏），只数它里面的图。
+     * @returns {null|string[]} 找不到输入框时返回 null（上层退回宽松判据）
+     */
+    composerThumbSrcs() {
+      const c = editors();
+      const e0 = c.length ? c[0] : null;
+      if (!e0) return null;
+      let box = e0;
+      for (let i = 0; i < 6; i++) {
+        const p = box.parentElement;
+        if (!p) break;
+        const r = p.getBoundingClientRect();
+        if (r.height > innerHeight * 0.5) break;   // 再往上就是整页/对话区了
+        box = p;
+      }
+      const out = [];
+      [...box.querySelectorAll('img')].forEach(e => {
+        const s = String(e.currentSrc || e.src || '');
+        if (!/^(blob:|data:image\/|https?:)/.test(s)) return;
+        const r = e.getBoundingClientRect();
+        if (r.width < 16 || r.height < 16) return;
+        if (r.width > 220) return;
+        out.push(s.slice(0, 80));
       });
       return out;
     },
@@ -612,11 +822,86 @@
     },
 
     // 今日免费额度用完：豆包会给「今日视频生成免费额度已用完，开通订阅」这类提示
-    // 只看最后一条消息，避免把历史记录里的旧提示当成现在没额度
+    // v18：这个提示是**对话里的系统提示块**（下面挂「开通豆包订阅」按钮），
+    // 既不是 message_text_content，也不一定是最后一条消息 —— 只看 lastMsg 会漏
+    // （11-28 真机：13 号页面明晃晃挂着横幅，侧栏却显示「在线」）。
+    quotaBanner() {
+      const pats = /额度已用完|免费额度已用完|次数已用完|今日.{0,10}额度.{0,8}(用完|不足)|已达.{0,6}上限|开通订阅畅享/;
+      // 侧栏 / 历史会话列表里的同名文字不算（那只是别人聊过的话题标题）
+      const inSidebar = el => {
+        let cur = el, i = 0;
+        while (cur && i++ < 4) {
+          const tag = String(cur.tagName || '').toUpperCase();
+          if (tag === 'NAV' || tag === 'ASIDE') return true;
+          const sig = String(cur.id || '') + ' ' + String(cur.className || '') + ' ' + String(cur.getAttribute && cur.getAttribute('data-testid') || '');
+          if (/sidebar|side-bar|side_panel|history|session-?list|chat-?list|conversation-?list|conversationList/i.test(sig)) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
+      // 视图被摘到后台时可能没有布局（宽高 0），此时 getBoundingClientRect 全是 0 ——
+      // 完全按坐标判会「永远看不到横幅」。所以按两种情况分别判：
+      //   有布局：可见 + 在视口里 + 在输入框左边界的右侧（最严，避免旧提示/侧栏误判）
+      //   没布局：只看元素真的渲染出了文字（innerText 非空）+ 不在侧栏容器里
+      let laidOut = false, leftLimit = 0;
+      try {
+        laidOut = Number(innerWidth) > 200 && Number(innerHeight) > 200;
+        const c = this.composer();   // 返回坐标摘要 {x,y,w,h}，x 是中心点
+        if (c && c.w) leftLimit = (c.x - c.w / 2) - 60;
+        if (!leftLimit) laidOut = false;
+      } catch (e) { laidOut = false; }
+      const hits = [];
+      const take = (el, txt) => {
+        if (!el) return;
+        const t = norm(txt);
+        if (!t || t.length > 80) return;
+        if (inSidebar(el)) return;
+        let r = null;
+        try { r = el.getBoundingClientRect(); } catch (e) { r = null; }
+        const boxed = !!(r && r.width > 2 && r.height > 2);
+        if (laidOut && boxed) {
+          if (r.bottom < 0 || r.top > innerHeight) return;        // 在视口外 = 翻过去的旧提示
+          if (leftLimit && r.left < leftLimit) return;
+        } else if (laidOut && !boxed) {
+          return;                                                  // 有布局但这块没渲染出来
+        } else {
+          // 没布局的后台视图：要求文字真的渲染了（display:none 的 innerText 是空）
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') return;
+          } catch (e) {}
+          if (!String(el.innerText || '').trim()) return;
+        }
+        if (!hits.includes(t)) hits.push(t);
+      };
+      try {
+        if (document.createTreeWalker && typeof NodeFilter !== 'undefined') {
+          const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          let n;
+          while ((n = w.nextNode())) {
+            const raw = String(n.nodeValue || '');
+            if (!raw || raw.length > 80 || !pats.test(norm(raw))) continue;
+            take(n.parentElement, raw);
+          }
+        } else if (document.querySelectorAll) {
+          // 假 DOM / 老环境没有 TreeWalker：退回按元素扫
+          const els = [...document.querySelectorAll('div,span,p,section')];
+          els.forEach(e => {
+            const t = String((e && e.innerText) || '');
+            if (!t || t.length > 80 || !pats.test(norm(t))) return;
+            take(e, t);
+          });
+        }
+      } catch (e) {}
+      return { hit: hits.length > 0, sample: (hits[0] || '').slice(0, 60), laidOut };
+    },
+
     quotaExhausted() {
       const t = (this.lastMsg() || {}).t || '';
-      if (!t) return false;
-      return /额度已用完|免费额度已用完|次数已用完|今日.{0,10}额度.{0,8}(用完|不足)|已达.{0,6}上限|开通订阅畅享/.test(t);
+      if (t && /额度已用完|免费额度已用完|次数已用完|今日.{0,10}额度.{0,8}(用完|不足)|已达.{0,6}上限|开通订阅畅享/.test(t)) return true;
+      // v18：横幅可能是系统提示块而不是「最后一条消息」，再整页看一眼
+      try { if (this.quotaBanner().hit) return true; } catch (e) {}
+      return false;
     },
 
     /**
@@ -675,11 +960,14 @@
     // 版权/授权确认卡上的「确认生成」按钮：这种追问必须点按钮，只回文字豆包不认。
     // 只认最后一条豆包消息里的按钮，避免误点页面其他地方的「确认」。
     confirmButton() {
+      // 「视频生成参数确认」卡（模型/时长/比例/创作方向）：优先走这张卡的确认按钮
+      const vc = this.videoConfirmCard();
+      if (vc) return vc;
       const cards = [...document.querySelectorAll('[data-testid=receive_message]')];
       if (!cards.length) return null;
       const card = cards[cards.length - 1];
       const t = norm(card.innerText || '');
-      if (!/(确认生成|确认后.{0,8}(开始)?生成|请确认|授权|是否.{0,12}(生成|使用))/.test(t)) return null;
+      if (!/(确认生成|确认后.{0,8}(开始)?生成|请确认|确认以下参数|授权|是否.{0,12}(生成|使用))/.test(t)) return null;
       const RE = /^(确认生成|同意并生成|同意并继续|确认，生成|开始生成|同意|确认|我已阅读并同意)$/;
       const btns = [...card.querySelectorAll('button, [role=button], span[class*=button], div[class*=button], a')];
       for (const b of btns) {
@@ -696,6 +984,9 @@
       const m = this.lastMsg();
       const t = m.t || '';
       if (!t) return false;
+      // 豆包已明确说「当前界面不能生成视频」时，再自动回「确认直接生成」只会没完没了
+      // 地把页面文字顶新、让 idleAbort 永远不触发。这时候必须停下来换路子。
+      if (this.videoRefusal()) return false;
       if (this.answered && this.answered.t && t.slice(0, 80) === this.answered.t
         && Date.now() - this.answered.at < 180000) return false;
       // 最后一条如果是我们自己刚说的，那不算豆包在追问
@@ -772,6 +1063,213 @@
       const loginBtn = [...document.querySelectorAll('button,[role=button]')].some(e => vis(e) && norm(e.innerText) === '登录');
       const qr = [...document.querySelectorAll('canvas,img')].some(e => vis(e) && (e.getAttribute('aria-label') || '').includes('二维码'));
       return loginBtn || qr;
+    },
+
+    /**
+     * 最后一条「豆包回复」的正文字数（去空白）。
+     * 流式输出时它会一直变大，稳定不动了才说明这一轮说完了。
+     * 11-28 真机：参数确认卡的文字在回复**开头**就出现，videoParamCardShown()
+     * 立刻返回 card，流水线随即把确认语顶上去 —— 豆包还在吐字，发送被直接丢弃。
+     */
+    aiLen() {
+      const els = [...document.querySelectorAll('[data-testid="receive_message"]')];
+      const el = els[els.length - 1];
+      if (!el) return 0;
+      return String(el.innerText || '').replace(/\s+/g, '').length;
+    },
+
+    /**
+     * 豆包以「可能涉及版权限制」拒单（v21）。
+     * 真机 11-28 17:39：「生成的视频可能涉及版权限制，请更换输入内容后重试」。
+     * 用户明确：这些产品的版权是他自己的（不会去生成别人已注册的产物），
+     * 所以认出来交给上层回一句「我有此产品的版权，你生成就行了」再继续。
+     * @returns {{hit:boolean, sample:string}}
+     */
+    copyrightBlock() {
+      // 11-30 15:30 真机：豆包回「生成内容中疑似包含侵权 / 违规内容，无法返回该内容，
+      // 换个主题再试试，生成额度未扣除。」——旧正则只认「版权限制」，这句认不出来，
+      // 结果视频卡片空着、任务干等到超时。审核拒单和版权拒单走同一条「我有版权」应答。
+      const pats = /版权限制|涉及版权|版权风险|可能存在版权|请更换输入内容后重试|侵权|违规内容|无法返回该内容|内容不合规|疑似包含/;
+      const last = (this.lastMsg() || {}).t || '';
+      if (last && pats.test(last)) return { hit: true, sample: last.slice(0, 80) };
+      // 拒单提示有时是系统块而不是最后一条消息：再看一眼整页可见文字
+      try {
+        const b = norm(document.body && document.body.innerText || '');
+        const m = b.match(/[^\n]{0,40}(版权限制|涉及版权|版权风险|请更换输入内容后重试)[^\n]{0,40}/);
+        if (m) return { hit: true, sample: m[0].slice(0, 80) };
+      } catch (e) {}
+      return { hit: false, sample: '' };
+    },
+
+    /**
+     * 图生图「跑偏」：豆包不出图，改给你一段提示词 / 让你去即梦自己生成（v23）。
+     * 11-30 真机三种原句：
+     *   ①「要不要我直接把这套提示词给你，你丢到即梦里上传原图直接生成？」
+     *   ②「这是适配即梦的完整图生图指令，直接复制到即梦上传原图、粘贴提示词即可生成」
+     *   ③「当前对话环境无法直接返回编辑后的图片文件」
+     * 这不是失败，是它把「出图请求」当成了「写方案」。上层补一句短指令就能把它拉回出图。
+     * @returns {null|{sample:string}}
+     */
+    imageDetour() {
+      const last = norm((this.lastMsg() || {}).t || '');
+      if (!last) return null;
+      const pats = /丢到即梦|放到即梦|复制到即梦|即梦(里|中)?(上传|生成)|适配即梦|(给你|提供)一?(套|版)?.{0,6}提示词.{0,10}(你|可以)?(丢|复制|上传)|要不要我(直接)?把.{0,8}提示词给你|无法直接返回.{0,10}(图片|文件)|直接复制.{0,12}即梦/;
+      if (pats.test(last)) return { sample: last.slice(-120) };
+      return null;
+    },
+
+    /**
+     * 对话区里所有可见的大图（v22）。
+     * 豆包把上传的图渲染在文字气泡**外面**（甚至贴着消息区右边缘），
+     * 只查 [data-testid=send_message] 内部永远查不到 —— 11-30 09:45 四个图片任务全被误判成
+     * 「图没发出去」，实际豆包都收到并开始处理了。这里数整个对话区的大图，
+     * 上层用「提交前后数量差」证明图发出去了，完全不依赖气泡结构。
+     * @returns {{count:number, list:Array<{w:number,h:number,x:number,y:number}>, laidOut:boolean}}
+     */
+    chatImages() {
+      const c = editors();
+      const cRect = c.length ? c[0].getBoundingClientRect() : null;
+      const composerTop = cRect && cRect.top > 0 ? cRect.top : innerHeight - 120;
+      const out = [];
+      const seen = [];
+      const near = (r) => seen.some(s => Math.abs(s.x - r.left) < 6 && Math.abs(s.y - r.top) < 6
+        && Math.abs(s.w - r.width) < 6 && Math.abs(s.h - r.height) < 6);
+      const push = (r) => {
+        if (!r || r.width < 40 || r.height < 40) return;      // 头像/表情/图标都不够大
+        if (r.width > innerWidth * 0.92) return;              // 整屏背景图不算
+        if (r.bottom < -200 || r.top > composerTop + 40) return; // 输入区里的缩略图不算
+        if (r.right < 340 && r.width < 220) return;           // 左侧栏里的图不算
+        if (near(r)) return;
+        seen.push({ x: r.left, y: r.top, w: r.width, h: r.height });
+        out.push({ w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.left), y: Math.round(r.top) });
+      };
+      try {
+        document.querySelectorAll('img').forEach(e => {
+          const s = String(e.currentSrc || e.src || '');
+          if (!/^(blob:|data:image\/|https?:)/.test(s)) return;
+          push(e.getBoundingClientRect());
+        });
+        // 豆包的缩略图常用 background-image 的 div，不是 <img>
+        document.querySelectorAll('div,span,a,figure').forEach(e => {
+          let bi = '';
+          try { bi = getComputedStyle(e).backgroundImage || ''; } catch (err) { return; }
+          if (!/url\(/.test(bi)) return;
+          push(e.getBoundingClientRect());
+        });
+      } catch (e) {}
+      return { count: out.length, list: out.slice(0, 40), laidOut: !!(cRect && cRect.top > 0) };
+    },
+
+    /**
+     * 我发出去的那条消息里到底带没带图（v19 起，v22 重写）。
+     * v22 修两处：① 以前取「最后一条消息」，提交后豆包的回复也在这套结构里 → 拿到的
+     * 永远是 AI 的回复；现在用 needle（我们指令里的特征文字）从后往前定位「我那条」。
+     * ② 图可能渲染在气泡外面 → 消息本体查不到就再查它的整行（父容器），仍查不到才判没有；
+     * 同时把对话区大图数 chatN 一起返回，让上层用「前后差量」兜底。
+     * @param {string} needle 我这条消息里的特征文字（指令开头十几个字就够）
+     * @returns {null|{has:boolean,n:number,text:string,where:string,chatN:number,matched:boolean}}
+     */
+    lastMineHasImage(needle) {
+      const all = [...document.querySelectorAll('[data-testid="send_message"]')];
+      if (!all.length) return null;
+      const nd = norm(String(needle || '')).slice(0, 24);
+      let mine = null;
+      if (nd) {
+        // 从后往前找「包含我们指令片段」的那条：AI 的回复不会包含我们写的长指令
+        for (let i = all.length - 1; i >= 0; i--) {
+          if (norm(String(all[i].innerText || '')).includes(nd)) { mine = all[i]; break; }
+        }
+      }
+      const last = mine || all[all.length - 1];
+      const bigs = (root) => {
+        const out = [];
+        if (!root || !root.querySelectorAll) return out;
+        try {
+          root.querySelectorAll('img').forEach(e => {
+            const s = String(e.currentSrc || e.src || '');
+            if (!/^(blob:|data:image\/|https?:)/.test(s)) return;
+            const r = e.getBoundingClientRect();
+            if (r.width >= 24 && r.height >= 24) out.push(r);
+          });
+          root.querySelectorAll('div,span,a,figure').forEach(e => {
+            let bi = '';
+            try { bi = getComputedStyle(e).backgroundImage || ''; } catch (err) { return; }
+            if (!/url\(/.test(bi)) return;
+            const r = e.getBoundingClientRect();
+            if (r.width >= 24 && r.height >= 24) out.push(r);
+          });
+        } catch (e) {}
+        return out;
+      };
+      let where = 'self';
+      let imgs = bigs(last);
+      if (!imgs.length && last.parentElement) {
+        where = 'row';
+        imgs = bigs(last.parentElement);
+      }
+      if (!imgs.length) where = 'none';
+      const chat = this.chatImages ? this.chatImages() : { count: 0 };
+      return {
+        has: imgs.length > 0,
+        n: imgs.length,
+        text: norm(String(last.innerText || '')).slice(0, 40),
+        where,
+        chatN: Number(chat.count || 0),
+        matched: !!mine
+      };
+    },
+
+    /**
+     * 我们自己发出去的那条消息是不是「发送失败」。
+     * 真机现象（11-28 16:51 / 16:53 摆件任务）：确认语发出去后豆包一句都不回，
+     * 页面上那条消息旁边挂一个红色感叹号 —— 消息根本没到服务端，但编辑器已经被清空，
+     * 旧逻辑据此判「已提交（cleared）」，然后干等到 45s 才报「一直没有回应」，
+     * 20 分钟超时后整单失败。
+     * 只认「我自己最后一条消息」附近的失败标记，不扫整页正文（避免把豆包说的「重试」算进来）。
+     * @returns {null|{why:string,x?:number,y?:number,sample?:string}}
+     */
+    sendFailed() {
+      const mine = [...document.querySelectorAll('[data-testid="send_message"]')];
+      const last = mine[mine.length - 1] || null;
+      if (!last) return null;
+      const box = last.parentElement || last;
+      // 1) 失败文案直接写在气泡里
+      const own = norm(String(last.innerText || '').slice(0, 200));
+      if (/发送失败|发送不成功|未发送成功|消息没发出去|发送出错/.test(own)) {
+        return { why: 'text', sample: own.slice(0, 60) };
+      }
+      // 2) 气泡旁边挂了「重试 / 重新发送」入口（豆包的红感叹号就是它）
+      const RE = /^(重试|重新发送|重新发一次|再发一次|发送失败|发送失败，点击重试)$/;
+      const near = [...box.querySelectorAll('button,[role=button],[aria-label],[title],svg,i,span')].slice(0, 160);
+      for (const e of near) {
+        if (!vis(e)) continue;
+        const label = norm((e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title'))) || ownText(e));
+        if (!label || label.length > 12 || !RE.test(label)) continue;
+        return { why: 'retry', sample: label, ...rectInfo(e) };
+      }
+      // 3) 红色小图标（感叹号）：偏红 + 尺寸小 + 挂在我这条消息里（排除头像/配图）
+      const icons = [...box.querySelectorAll('svg,i,span,div,img')].slice(0, 160);
+      for (const e of icons) {
+        const r = e.getBoundingClientRect();
+        if (r.width < 6 || r.width > 36 || r.height < 6 || r.height > 36) continue;
+        if (!vis(e)) continue;
+        let cur = e, bad = false;
+        for (let i = 0; i < 3 && cur; i++) {
+          const cn = String((cur.className && cur.className.baseVal) || cur.className || '') + ' ' + String(cur.id || '');
+          if (/avatar|thumb|image|pic|cover|emoji/i.test(cn)) { bad = true; break; }
+          cur = cur.parentElement;
+        }
+        if (bad) continue;
+        const cs = getComputedStyle(e);
+        const red = [cs.color, cs.fill, cs.stroke, cs.backgroundColor].some(c => {
+          const m = String(c).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+          if (!m) return false;
+          const R = +m[1], G = +m[2], B = +m[3];
+          return R >= 150 && G <= 110 && B <= 110;
+        });
+        if (red) return { why: 'icon', ...rectInfo(e) };
+      }
+      return null;
     }
   };
 

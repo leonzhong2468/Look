@@ -19,6 +19,8 @@ class GenericDriver {
     this.log = opts.log || (() => {});
     this.accId = opts.accountId || '';
     this.provider = opts.provider || {};
+    // 宿主能力（申请把页面临时摆到主窗口等）。没有也不影响通用流程。
+    this.host = opts.host || null;
     this._attached = false;
     this._injected = false;
     this._lastSent = '';
@@ -209,6 +211,18 @@ class GenericDriver {
   }
 
   // ---------- 打开对话 ----------
+  /**
+   * 流水线的视频步骤统一调 forceNewChat（豆包要靠它确认上下文干净）。
+   * 通用平台没有 __DB，也没有「豆包工作」这种组织版工作台，这里给等价兜底：
+   * 能开一个新对话就够了，绝不因为少一个方法就 TypeError 把任务炸掉。
+   */
+  async forceNewChat(url) { return await this.openNewChat(url); }
+
+  /** 豆包专有的「视频生成参数确认卡」在通用平台上不存在 */
+  async confirmVideoParams() { return 'none'; }
+  async workspaceInfo() { return null; }
+  async leaveWorkspace() { return true; }
+
   async openNewChat(url) {
     if (!this.alive) return false;
     const target = url || (this.provider && this.provider.chatUrl);
