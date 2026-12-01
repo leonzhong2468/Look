@@ -694,6 +694,22 @@ function renderSettingsStage() {
       '</div>' +
     '</div>' +
     '<div class="card">' +
+      '<div class="card-head"><h3><svg><use href="#i-upload"/></svg>更新补丁</h3>' +
+        '<button class="btn sm" id="btnPickPatch"><svg><use href="#i-folder"/></svg>选择补丁文件</button></div>' +
+      '<div class="card-body">' +
+        '<div id="patchDrop" class="patch-drop">' +
+          '<b>把补丁包拖到这里</b>' +
+          '<p>支持 .zip / .lookpatch。只替换程序源码，账号、任务、产出都不动；应用后需要重启一次才生效。</p>' +
+        '</div>' +
+        '<div id="patchInfo" class="patch-info" style="display:none"></div>' +
+        '<div id="patchActions" class="patch-actions" style="display:none">' +
+          '<button class="btn sm" id="btnApplyPatch">应用补丁</button>' +
+          '<button class="btn sm" id="btnRestartPatch" style="display:none">立即重启生效</button>' +
+          '<button class="btn sm ghost" id="btnPatchBackup" style="display:none">打开备份目录</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card">' +
       '<div class="card-head"><h3><svg><use href="#i-folder"/></svg>目录</h3></div>' +
       '<div class="card-body">' +
         '<div class="setrow"><div class="sr-main"><b>数据目录</b><p id="dirUser">-</p></div><button class="btn sm" id="btnOpenUser">打开</button></div>' +
@@ -716,10 +732,121 @@ function renderSettingsStage() {
   $('btnOpenUser').addEventListener('click', () => api.diagOpenFolder());
   $('btnOpenCfg').addEventListener('click', () => api.openConfig());
   $('btnOpenDl').addEventListener('click', () => api.openDownloads());
+  bindPatchUI();
   if (state.info) {
     $('dirUser').textContent = state.info.tasksDir ? String(state.info.tasksDir).replace(/[\\/]tasks$/, '') : '-';
     $('dirCfg').textContent = state.info.configFile || '-';
   }
+}
+
+// ---- 更新补丁（拖进来就能升级） ----
+// 补丁只改程序源码；账号 / 任务 / 产出全在 userdata，补丁根本碰不到（后端有白名单拦）。
+const patchState = { path: '', ok: false, applied: false, backupDir: '' };
+
+function bindPatchUI() {
+  const drop = $('patchDrop');
+  const pick = $('btnPickPatch');
+  const applyBt = $('btnApplyPatch');
+  const restartBt = $('btnRestartPatch');
+  const backupBt = $('btnPatchBackup');
+  if (!drop || !pick) return;
+
+  patchState.path = '';
+  patchState.ok = false;
+  patchState.applied = false;
+  patchState.backupDir = '';
+  $('patchInfo').style.display = 'none';
+  $('patchActions').style.display = 'none';
+
+  const inspectFile = async (p) => {
+    const info = $('patchInfo');
+    info.style.display = 'block';
+    info.innerHTML = '<div class="hint">正在检查补丁…</div>';
+    $('patchActions').style.display = 'none';
+    let r;
+    try { r = await api.patchInspect(p); } catch (e) { r = { ok: false, err: e.message }; }
+    renderPatchResult(r);
+  };
+
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!f) return;
+    const p = api.getFilePath(f);
+    if (!p) { toast('读不到这个文件的路径，请点右上角「选择补丁文件」', 'err'); return; }
+    if (!/\.(zip|lookpatch)$/i.test(p)) { toast('补丁包应该是 .zip 或 .lookpatch', 'err'); return; }
+    await inspectFile(p);
+  });
+  pick.addEventListener('click', async () => {
+    let r;
+    try { r = await api.patchPick(); } catch (e) { r = { ok: false, err: e.message }; }
+    if (!r || r.canceled) return;
+    renderPatchResult(r);
+  });
+  applyBt.addEventListener('click', async () => {
+    if (!patchState.ok || !patchState.path) return;
+    applyBt.disabled = true;
+    applyBt.textContent = '正在应用…';
+    let r;
+    try { r = await api.patchApply(patchState.path); } catch (e) { r = { ok: false, err: e.message }; }
+    applyBt.disabled = false;
+    applyBt.textContent = '应用补丁';
+    if (!r || !r.ok) {
+      const info = $('patchInfo');
+      info.style.display = 'block';
+      info.innerHTML = '<div class="patch-bad">应用失败：' + esc(r && r.err ? r.err : '未知错误') + '</div>';
+      toast('补丁没有应用，程序保持原样', 'err');
+      return;
+    }
+    patchState.applied = true;
+    patchState.backupDir = r.backupDir || '';
+    const info = $('patchInfo');
+    info.style.display = 'block';
+    info.innerHTML = '<div class="patch-ok">已更新 ' + r.applied + ' 个文件' +
+      (r.manifest ? '（' + esc(r.manifest.name) + ' · ' + esc(r.manifest.version) + '）' : '') +
+      '。<br>改动要重启一次才生效，账号和任务不会丢。</div>' +
+      (r.backupDir ? '<div class="hint">旧文件已备份到：' + esc(r.backupDir) + '</div>' : '');
+    $('patchActions').style.display = 'flex';
+    $('btnApplyPatch').style.display = 'none';
+    $('btnRestartPatch').style.display = 'inline-flex';
+    if (r.backupDir) $('btnPatchBackup').style.display = 'inline-flex';
+    toast('补丁已应用，重启后生效', 'ok');
+  });
+  restartBt.addEventListener('click', () => api.patchRestart(patchState.backupDir));
+  backupBt.addEventListener('click', () => { if (patchState.backupDir) api.taskReveal(patchState.backupDir); });
+}
+
+function renderPatchResult(r) {
+  const info = $('patchInfo');
+  info.style.display = 'block';
+  if (!r || !r.ok) {
+    patchState.path = '';
+    patchState.ok = false;
+    info.innerHTML = '<div class="patch-bad">这个补丁不能用：' + esc((r && r.err) || '未知错误') + '</div>';
+    $('patchActions').style.display = 'none';
+    return;
+  }
+  patchState.path = r.path || '';
+  patchState.ok = true;
+  const m = r.manifest || {};
+  const changed = r.files.filter((f) => f.changed);
+  const rows = changed.slice(0, 20).map((f) =>
+    '<div class="patch-row"><code>' + esc(f.path) + '</code><span>' + (f.exists ? '覆盖' : '新增') + '</span></div>').join('');
+  info.innerHTML =
+    '<div class="patch-head"><b>' + esc(m.name) + '</b><span class="patch-ver">v' + esc(m.version) + '</span></div>' +
+    (m.notes ? '<p class="patch-notes">' + esc(m.notes) + '</p>' : '') +
+    '<div class="hint">要改 ' + changed.length + ' 个文件（共 ' + r.totalFiles + ' 个 / ' +
+    (r.totalSize / 1024).toFixed(0) + ' KB）' +
+    (r.currentVersion ? ' · 当前程序 v' + esc(r.currentVersion) : '') + '</div>' +
+    (rows ? '<div class="patch-list">' + rows + (changed.length > 20 ? '<div class="patch-row more">…还有 ' + (changed.length - 20) + ' 个</div>' : '') + '</div>' : '<div class="hint">这套文件已经是最新的，不需要再打一次。</div>');
+  $('patchActions').style.display = 'flex';
+  $('btnApplyPatch').style.display = 'inline-flex';
+  $('btnApplyPatch').disabled = changed.length === 0;
+  $('btnRestartPatch').style.display = 'none';
+  $('btnPatchBackup').style.display = 'none';
 }
 
 async function runDiag() {

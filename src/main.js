@@ -1860,6 +1860,70 @@ function openSupportWindow() {
 }
 ipcMain.handle('support:open', () => { openSupportWindow(); return true; });
 
+// ---------- 更新补丁（第 63 条） ----------
+// 用户把补丁包拖进设置页 → 先 inspect（只读、不落盘）→ 用户点「应用」才写。
+// 只允许应用「刚刚检查通过的那一个文件」，防止界面传个任意路径进来。
+const patchLib = require('./lib/patch');
+let patchFileOk = '';
+
+function stripPatch(r) {
+  if (!r || !r.ok) return r;
+  const out = Object.assign({}, r);
+  delete out._payload;   // 文件内容不出主进程
+  return out;
+}
+
+function inspectPatchFile(p) {
+  const r = stripPatch(patchLib.inspect(p));
+  patchFileOk = r.ok ? p : '';
+  return Object.assign({ path: p }, r);
+}
+
+ipcMain.handle('patch:pick', async () => {
+  try {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 Look 更新补丁',
+      properties: ['openFile'],
+      filters: [{ name: '更新补丁', extensions: ['zip', 'lookpatch'] }, { name: '全部文件', extensions: ['*'] }]
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths.length) return { canceled: true };
+    return inspectPatchFile(res.filePaths[0]);
+  } catch (e) {
+    return { ok: false, err: '打开文件失败：' + e.message };
+  }
+});
+
+ipcMain.handle('patch:inspect', (e, p) => {
+  try { return inspectPatchFile(String(p || '')); } catch (err) { return { ok: false, err: err.message }; }
+});
+
+ipcMain.handle('patch:apply', (e, p) => {
+  const file = String(p || '');
+  // 只认刚检查通过的那一个；换文件必须重新检查
+  if (!file || file !== patchFileOk) {
+    return { ok: false, err: '请先重新检查这个补丁包（或它没通过检查）' };
+  }
+  try {
+    const r = patchLib.apply(file);
+    patchFileOk = '';
+    return r;
+  } catch (err) {
+    return { ok: false, err: '应用补丁失败：' + err.message };
+  }
+});
+
+ipcMain.handle('patch:restart', (e, p) => {
+  // 重启：补丁改的是 require 缓存里的源码，不重启不生效
+  try {
+    if (p) shell.openPath(String(p));
+  } catch (err) { /* 打开备份目录失败不影响重启 */ }
+  setTimeout(() => {
+    app.relaunch();
+    app.exit(0);
+  }, 400);
+  return true;
+});
+
 // 悬停迷你预览卡: 无边框/不抢焦点/置顶原生小窗
 // 显示策略: 窗口底部锚定在鼠标位置向上延展; 轮询光标位置——
 //   光标位于 [窗口区域 ∪ 锚点元素] 内则保持, 都离开才隐藏(挪走后消失, 不来回弹)

@@ -43,6 +43,12 @@ contextBridge.exposeInMainWorld('api', {
   docsReveal: () => ipcRenderer.invoke('docs:reveal'),
   toolsDoctor: () => ipcRenderer.invoke('tools:doctor'),
 
+  // ---- 更新补丁（拖进来就能升级，不用重下整包） ----
+  patchPick: () => ipcRenderer.invoke('patch:pick'),
+  patchInspect: (p) => ipcRenderer.invoke('patch:inspect', p),
+  patchApply: (p) => ipcRenderer.invoke('patch:apply', p),
+  patchRestart: (backupDir) => ipcRenderer.invoke('patch:restart', backupDir || ''),
+
   // ---- AI 平台注册表（可加 WorkBuddy / DeepSeek 等） ----
   providersList: () => ipcRenderer.invoke('providers:list'),
   providerAdd: (input) => ipcRenderer.invoke('providers:add', input),

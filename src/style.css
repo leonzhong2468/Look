@@ -672,3 +672,47 @@ body.live-page #livePlaceholder { display: none; }
   .sponsor { grid-template-columns: 1fr; }
   .kindgrid { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* ---------- 更新补丁（设置页） ---------- */
+.patch-drop {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r4);
+  background: var(--bg-surface);
+  padding: 22px 18px;
+  text-align: center;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.patch-drop.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.patch-drop b { display: block; font-size: var(--fs-md); color: var(--t1); font-weight: var(--fw-semi); margin-bottom: 4px; }
+.patch-drop p { margin: 0; font-size: var(--fs-sm); color: var(--t3); line-height: 1.6; }
+
+.patch-info { margin-top: 12px; font-size: var(--fs-sm); color: var(--t2); }
+.patch-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.patch-head b { font-size: var(--fs-base); color: var(--t1); }
+.patch-ver {
+  font-size: var(--fs-xs); padding: 1px 6px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-family: var(--font-mono);
+}
+.patch-notes { margin: 0 0 6px; color: var(--t2); line-height: 1.6; }
+.patch-list {
+  margin-top: 8px; max-height: 168px; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--r3); background: var(--bg-panel);
+}
+.patch-row {
+  display: flex; justify-content: space-between; gap: 12px;
+  padding: 5px 10px; border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs); color: var(--t2);
+}
+.patch-row:last-child { border-bottom: 0; }
+.patch-row code { font-family: var(--font-mono); color: var(--t1); }
+.patch-row span { color: var(--t3); white-space: nowrap; }
+.patch-row.more { color: var(--t3); justify-content: center; }
+.patch-ok, .patch-bad {
+  padding: 8px 10px; border-radius: var(--r3); line-height: 1.65; font-size: var(--fs-sm);
+}
+.patch-ok { background: var(--green-soft); color: var(--green); }
+.patch-bad { background: var(--rose-soft); color: var(--rose); }
+.patch-actions { margin-top: 10px; gap: 8px; align-items: center; flex-wrap: wrap; }
