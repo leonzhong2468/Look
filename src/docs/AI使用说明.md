@@ -25,7 +25,7 @@
 |---|---|
 | 软件名 | Look |
 | 版本 | 1.0.0 |
-| 作者 | Leon |
+| 作者 | Leon（交流微信：leon2468tutu） |
 | 形态 | Electron 43 桌面程序，**免安装绿色版**（解压即用，不写注册表） |
 | 授权 | MIT，源码完全公开、可改、可二次分发 |
 | 生成模型 | 豆包 **Seedance**（走用户自己的豆包账号，不调用任何第三方厂商 API） |
@@ -56,7 +56,9 @@ Look/
    ├─ style.css            设计 token（明/暗两套）+ 全部样式
    ├─ renderer.js          视图路由、面板渲染、舞台渲染、弹层、toast、主题
    ├─ task-ui.js           新建任务弹层 + 任务详情（步骤条、参数、提示词、产出区）
+   ├─ support.html/js      赞助小窗
    ├─ app.ico / app-icon.png  程序图标（自绘，无任何厂商元素）
+   ├─ assets/              赞助图、图标素材
    ├─ docs/                文档源文件
    ├─ skills/seedance-prompt/  Seedance 提示词写作方法（人/AI 都能读的参考资料）
    │  ├─ SKILL.md                          字节跳动官方 skill（v2.0.0，Apache-2.0）
@@ -65,24 +67,28 @@ Look/
    │  ├─ references/third-party-craft.md   第三方技法融合记录（来源 / 许可 / 署名 / 注入点）
    │  └─ references/video-formats.md       形态库（**由代码生成**，改代码后重跑脚本）
    ├─ _refs/                  第三方仓库原文留档（不参与运行，只在改技法时查证）
-   ├─ _t/                     开发期自检脚本（不参与运行，需要 Node.js）
-   │  ├─ cover.js                 69 个全类目样本回归：不许有商品掉进「通用商品」
-   │  ├─ check-prompt.js          252 组抽样 + 30 组全形态矩阵 + 极端输入，0 错误才算改完
+   ├─ _t/                     开发期自检脚本（不参与运行，需要 Node.js），共 22 套
+   │  ├─ cover.js                 133 个全类目样本回归：不许有商品掉进「通用商品」
+   │  ├─ check-prompt.js          252 组抽样 + 42 组全形态矩阵 + 极端输入，0 错误才算改完
    │  └─ gen-formats-doc.js       把 lib/formats.js 渲染成 video-formats.md
    └─ lib/
       ├─ ext.js            ★ 任务流水线的 IPC 装配层：tasks:create/start/cancel/approve/…、自检、文档打开
       ├─ pipeline.js       ★ 任务执行引擎：电商 runTask() / 其他视频 runOtherTask()
       ├─ driver.js         豆包深度适配驱动（找输入框、传图、点发送、等出片、下载）
-      ├─ page-agent.js     注入豆包页面的探针（window.__DB）：元素查找 / 可见性判定 / 取最后一条回复原文
+      ├─ page-agent.js     注入豆包页面的探针（window.__DB，v23）：元素查找 / 可见性判定 / 取最后一条回复原文 / 图像验证 / 版权·审核拒单 / 出图跑偏
       ├─ generic-agent.js  通用平台驱动（非豆包平台用，方法名与 driver.js 完全一致）
       ├─ gen-agent.js      注入任意 AI 网页的通用探针（window.__GEN）：输入框 / 发送 / 上传 / 结果
-      ├─ prompt.js         ★ 提示词引擎：Seedance 三层骨架 + 14 形态带货脚本 + 「其他视频」请求组装
+      ├─ prompt.js         ★ 提示词引擎：Seedance 三层骨架 + 20 形态带货脚本 + 「其他视频」请求组装
       ├─ craft.js          第三方技法（参考图身份锁 / 相机缺陷词 / 设备年代词 / 运镜景别词表 / 各形态技法与避坑），按需注入
       ├─ product.js        商品理解（按品类给场景/光线/动作链）
-      ├─ product-forms.js  14 种商品形态的真实动作链
-      ├─ formats.js        ★ 形态引擎：14 种视频形态打分、18 个生活母题、54 条真实麻烦、品类兜底（CAT_HINTS / CAT_OVERRIDES / REFINE）
+      ├─ product-forms.js  各商品形态的真实动作链（按商品形态索引）
+      ├─ formats.js        ★ 形态引擎：20 种视频形态打分、26 个品类、21 类真实麻烦、品类兜底（CAT_HINTS / CAT_OVERRIDES / REFINE）
       ├─ fit.js            白底主图归一化（裁主体 → 补纯白画布，纯 nativeImage 实现）
-      ├─ providers.js      ★ AI 平台注册表（内置豆包 + 用户自加平台）
+      ├─ providers.js      ★ AI 平台注册表（内置豆包 + 用户自加平台 + 平台开关 active / filterByActive）
+      ├─ brief.js          跳过「提示词」环节时的简版描述（独立模块，纯 Node 可自检）
+      ├─ bg.js             ★ 后台运行纯逻辑：电源闸门（有任务才挡系统挂起）/ 后台窗口分层 / 托盘任务文案
+      ├─ verifygate.js     图像验证挂起名单（等用户 10 分钟 / 超时挂起换号 / 纯逻辑可直接自检）
+      ├─ media.js          ★ 产出归一化纯逻辑：collectMedia 收白底图/脚本/成片/重抽版本，emptyHint 按状态给空态文案
       └─ store.js          tasks.json 持久化（重启后把「运行中」标成中断）
 ```
 
@@ -181,7 +187,7 @@ prompt（+ 参考图，i2i/i2v 必需）
 | `userdata/accounts.json` | 账号列表（id / 名称 / 所属平台 / 颜色） | 删了要重新加账号 |
 | `userdata/providers.json` | 用户自加的 AI 平台 | 删了自加平台消失（豆包是内置的，删不掉） |
 | `userdata/prefs.json` | 窗口位置、关窗是否最小化托盘等 | 可以删，会重建 |
-| `userdata/config.json` | 页面锚点覆盖（自检后可能需要） | 可以删 |
+| `userdata/config.json` | 页面锚点覆盖（自检后可能需要）；可加 `"debugPort": 9222` 开本地排障端口连页面看真实 DOM，**用完删掉**（默认关闭） | 可以删 |
 | `userdata/tasks.json` | 任务队列与历史 | 删了历史任务消失 |
 | `userdata/Partitions/<账号id>/` | 该账号的浏览器分区（**登录态在这里**） | 删了等于退出登录 |
 | `files/<任务id>/` | 任务工作目录：白底图、提示词/脚本、成品（点「打开文件夹」就是这里） | 该任务的产物全丢 |
@@ -205,7 +211,7 @@ prompt（+ 参考图，i2i/i2v 必需）
 文件    pickImages / openDownloads / getFilePath(file) / toFileUrl(path)
 自检    diagRun / diagOpenFolder / toolsDoctor
 文档    docsOpen(name) / docsReveal
-其他    setMode / getMode / appInfo / openConfig
+其他    openSupport / supportTipShow / supportTipHide / setMode / getMode / appInfo / openConfig
 推送    onTaskUpdate / onTaskRemoved / onTaskToast / onAccountReady / onAccountLogout
         onBadgeUpdate / onActiveChanged / onDownloadDone / onViewLocked / onUiMode
 ```
@@ -237,7 +243,12 @@ prompt（+ 参考图，i2i/i2v 必需）
 | 双击 exe 什么都没发生 / 一闪就没 | ① exe 被杀软隔离了某个 dll ② `icudtl.dat` 缺失 ③ 环境变量 `ELECTRON_RUN_AS_NODE=1` 被注入（此时程序当 node 跑，不建窗口） | 跑 `环境检测与修复.bat`；确认根目录有 `icudtl.dat`、`resources.pak`、`*.dll`；在干净环境（去掉 ELECTRON_RUN_AS_NODE）启动 |
 | 窗口打开但白屏 | ① `resources/app/index.html` / `style.css` 丢了 ② 上次强杀后 `userdata\GPUCache` 写坏（Chromium 日志会打 `Invalid file version or magic`），渲染进程一起来就崩 | 先看 `_electron.log`（用 `ELECTRON_ENABLE_LOGGING=1` 启动才有）；缓存坏了重开一次会自动清（`bootCacheGuard()`）；仍不行点弹窗「重置档案并重启」（`recoverProfile()`，会把坏档案改名留档）|
 | 进程在跑、没有窗口、app-run.log 停在「流水线扩展已装配」 | `app.setPath('userData')` 之后卡在缓存清理，或主进程崩在删缓存上 | 删缓存必须在**建窗口之前**（`main.js` 顶部 `bootCacheGuard()`），别在 `whenReady` 里删 —— 会连 `app ready` 都打不出来 |
-| 卡在「① 白底主图」不动 | 账号掉线 / 豆包改了图片入口锚点 / 图片太大 | 先跑「设置 → 开始自检」，它会逐项验证登录态、输入框、图像入口、视频入口 |
+| 卡在「① 白底主图」不动 | 账号掉线 / 豆包改了图片入口锚点 / 图片太大 / **页面弹了图像验证** | 先跑「设置 → 开始自检」，它会逐项验证登录态、输入框、图像入口、视频入口；**若是图像验证，让用户在豆包页面过验证即可，程序会等（最多 10 分钟），别重开任务、别重启程序、别注入假遮罩模拟验证** |
+| 产出区视频卡片是黑框 / 空白，用户怀疑 VPN 或没进页面 | Look 产出区加载 `file:///...` 本地 mp4（CSP 放行 `media-src file:`），不走网络；离屏后台窗口照常跑任务。真因是 `<video preload="metadata">` 只载元数据不解码首帧（Electron 24 尤明显） | 已修：`videoPosterUrl()` 给 URL 加 `#t=0.08` 促首帧解码、`preload=auto`；`bindMediaVideoFallback()` 在解码失败时换成带文件名的卡片。豆包网页里那张灰色封面受网络影响，但 Look 走直连地址回收、不读它 |
+| 视频已落盘、日志写「视频已回收」，回来「产出」区却显示 0 FILES / 还没有产出 | 老版本 `pipeline.pub()` 只做浅拷贝，任务跑完推 `task:update` 时把界面上带 `media` 的对象覆盖成不带的（投影层 `ext.pubTask` 是好的，推送层丢了） | 已修：`pipeline.pub()` 委托宿主注入的 `pubTask`，`ext.js` 构造时 `pub: (t) => pubTask(t)`；`_t/test-pub-route.js` 15 项真跑 Pipeline 防回退。片子与任务字段完好，**重启 `Look.exe` 后走 `tasks:list` 重新投影即显示，不用重新出片** |
+| 产出区三个文档是黑框 + 「点开文件夹」，看不到内容 | 老版本 mediaHtml 把 doc 渲染成图标卡，要进文件夹才看得见 | 已改：`docCardHtml` 铺 `<pre class="doc-plain">` 明文（可滚动）+ 复制 / 展开 / 文件夹三按钮；`lib/media.js` 的 `readDocText` 读文件、`ext.pubTask` 给 doc 项附 `text`；明文经 `esc()` 转义。改完重启 `Look.exe` 生效 |
+| 待验收、三步全绿、提示「本次未生成视频」，但「产出」区显示「还没有产出 · 点开始执行」 | 老版本 `mediaHtml` 只认 `t.video/t.image/t.outputs`，没读 `images[].processed`（白底图）与 `promptFile/scriptFile/clipsFile`（脚本文档） | 已修：产出统一走 `lib/media.js` 的 `collectMedia()`，`ext.pubTask` 投影 `media` 给界面；跳过视频的任务会列出白底主图 + 3 个脚本文档，空态文案按状态分支。改完要重启 `Look.exe` 才生效 |
+| 豆包不出图，改回「适配即梦的提示词 / 要不要我把提示词给你」 | 豆包把「用这张图生成」理解成了「帮我写绘图方案」 | 程序已自动补一句短指令「不要给提示词、不要让我去即梦，直接用这张图生成一张新图」把它拉回出图（`imageDetour` + `detourReply`，最多补 2 次）；若仍不出图，看 `app-run.log` 里最后一段文字 |
 | 卡在「③ 视频生成」不动 | 豆包在等「确认生成」弹窗（额度/时长确认）；或队列排队中 | 点「看页面」看真实页面在等什么；`pipeline.autoConfirm()` 负责点确认，锚点变了要补 |
 | 图/字都进去了但回车没反应 | Chromium 的**窗口遮挡判定**把离屏窗口判成 hidden，豆包输入框退化成只读副本 | 已经在 `main.js` 里关掉 `CalculateNativeWinOcclusion`；如果被改回去了，重新打开 |
 | 白底图出来发灰 / 主体太大太小 | 豆包出图留白不稳定 | `lib/fit.js` 的 `WHITE` 阈值（默认 246）和画布比例 |
@@ -295,4 +306,5 @@ prompt（+ 参考图，i2i/i2v 必需）
 - 使用的提示词方法论参考 Seedance 官方写作公式，整理在 `skills/seedance-prompt/`。
 - 不包含、不调用任何第三方厂商的模型或 API；所有生成能力来自用户自己的豆包账号。
 
-作者：Leon。本项目按 MIT 许可开源，保留作者署名即可。
+作者：**Leon** ｜ 交流微信：**leon2468tutu**
+如果这个软件帮到了你，可以请我喝杯咖啡。
