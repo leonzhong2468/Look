@@ -89,6 +89,22 @@ const VIEW_META = {
   about: { title: '关于', sub: 'ABOUT', action: 'none' }
 };
 
+// 再点一次当前板块 = 回到上一级，和账号页「再点当前账号返回」一致：
+// 任务详情 → 任务列表；账号页看页面 → 返回账号矩阵。
+function activateRail(view) {
+  if (view === state.view) {
+    if (view === 'board' && state.taskId) {
+      state.taskId = '';
+      leaveLivePage();
+      renderPanel();
+      renderStage();
+      return;
+    }
+    if (view === 'accounts' && state.live) { backToBoard(); return; }
+  }
+  setView(view);
+}
+
 function setView(view) {
   state.view = view;
   if (view !== 'accounts') leaveLivePage();
@@ -186,12 +202,45 @@ function taskCardEl(t) {
 
 function renderPanelAccounts(body) {
   body.innerHTML = '';
+  const addRow = document.createElement('div');
+  addRow.style.cssText = 'display:flex;gap:8px;margin-bottom:10px;';
   const add = document.createElement('button');
   add.className = 'btn primary panel-top-btn';
-  add.style.cssText = 'width:100%;margin-bottom:10px;';
+  add.style.cssText = 'flex:1;';
   add.innerHTML = '<svg><use href="#i-plus"/></svg>添加账号';
   add.addEventListener('click', addAccountFlow);
-  body.appendChild(add);
+  addRow.appendChild(add);
+
+  // 额度核对：直接读每个账号页面上的横幅，把「明确提示额度用完」的号标出来。
+  // 只增不清 —— 页面没提示不代表有额度，解封只能右键徽标人工点。
+  const btnQuota = document.createElement('button');
+  btnQuota.id = 'btnQuota';
+  btnQuota.className = 'btn panel-top-btn';
+  btnQuota.style.cssText = 'flex:none;padding:0 12px;';
+  btnQuota.title = '核对账号页面上的「额度用完」提示（只标记，不解封）';
+  btnQuota.innerHTML = '<svg><use href="#i-refresh"/></svg><span style="margin-left:6px">额度核对</span>';
+  btnQuota.addEventListener('click', async () => {
+    btnQuota.disabled = true;
+    try {
+      const r = await api.checkQuota();
+      await refreshAccounts();
+      if (!r || !r.ok) { toast('额度核对失败，请重试', 'err'); return; }
+      toast('额度核对完成：检查 ' + r.checked + ' 个账号页面'
+        + (r.marked && r.marked.length
+          ? '，' + r.marked.length + ' 个页面明确提示额度用完，已标出（' + r.marked.join('、') + '）'
+          : '，没有页面提示额度用完')
+        + '。没提示不代表有额度，已标出的号不会被解封；现在 ' + r.quota + '/' + r.total + ' 个账号额度用完',
+        r.marked && r.marked.length ? 'err' : 'ok');
+    } catch (e) {
+      toast('额度核对失败：' + ((e && e.message) || e), 'err');
+    } finally { btnQuota.disabled = false; }
+  });
+  addRow.appendChild(btnQuota);
+  body.appendChild(addRow);
+
+  // 平台开关：打开某个平台 = 只用它的账号，其他平台一律不派单。
+  // 以后新加的平台会自动出现在这里（列表来自平台注册表，不写死豆包/WorkBuddy）。
+  if (state.providers.length) body.appendChild(providerSwitchBlock());
 
   if (!state.accounts.length) {
     // 注意：这里不能用 body.innerHTML += ，会把上面两个按钮重建、监听一起丢掉
@@ -201,9 +250,23 @@ function renderPanelAccounts(body) {
     body.appendChild(empty);
     return;
   }
+  // 开关打开时，只列这个平台的账号 —— 界面上看到的和实际会派单的保持一致，
+  // 避免「明明有号却不跑」的困惑。
+  const only = state.activeProvider || '';
+  const shown = only
+    ? state.accounts.filter((a) => (a.providerId || 'doubao') === only)
+    : state.accounts;
+  if (only && !shown.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.innerHTML = '<svg><use href="#i-users"/></svg><b>「' + esc(providerName(only)) + '」还没有账号</b>'
+      + '<p>点「添加账号」登录一个，<br>或关掉上面的开关让全部平台参与</p>';
+    body.appendChild(empty);
+    return;
+  }
   const byProv = {};
-  state.accounts.forEach((a) => {
-    const k = a.providerName || '豆包';
+  shown.forEach((a) => {
+    const k = a.providerName || providerName(a.providerId || 'doubao');
     (byProv[k] = byProv[k] || []).push(a);
   });
   Object.keys(byProv).forEach((k) => {
@@ -215,12 +278,70 @@ function renderPanelAccounts(body) {
   });
 }
 
+function providerName(id) {
+  const p = state.providers.find((x) => x.id === id);
+  return (p && p.name) || id || '';
+}
+
+// 平台开关（账号页最上面一排）
+// 交互约定：开关是「独占」的 —— 打开 A 就把其他平台全关掉，因为用户的诉求是
+// 「打开就是只用这个 AI 平台，不要别的平台插进来抢任务」。全部关掉 = 全部平台都参与。
+function providerSwitchBlock() {
+  const wrap = document.createElement('div');
+  wrap.id = 'provSwitch';
+  const active = state.activeProvider || '';
+  const head = document.createElement('div');
+  head.className = 'pgroup';
+  head.innerHTML = '<span>平台开关</span><span class="pg-count">'
+    + (active ? '只用 ' + esc(providerName(active)) : '全部平台') + '</span>';
+  wrap.appendChild(head);
+
+  state.providers.forEach((p) => {
+    const n = state.accounts.filter((a) => (a.providerId || 'doubao') === p.id).length;
+    const on = active === p.id;
+    const lab = document.createElement('label');
+    lab.className = 'psw' + (on ? ' on' : '');
+    lab.dataset.prov = p.id;
+    lab.title = on ? '点一下关掉：恢复全部平台都参与' : '打开：之后只派单给「' + p.name + '」的账号';
+    lab.innerHTML =
+      '<div class="psw-main">' +
+        '<div class="psw-name">' + esc(p.name) + (p.builtin ? '<span class="psw-tag">内置</span>' : '') + '</div>' +
+        '<div class="psw-sub">' + (p.builtin ? '深度适配' : '通用适配') + ' · ' + n + ' 个账号</div>' +
+      '</div>' +
+      '<span class="switch"><input type="checkbox"' + (on ? ' checked' : '') + '><i></i></span>';
+    const input = lab.querySelector('input');
+    input.addEventListener('change', async () => {
+      const next = input.checked ? p.id : '';
+      const r = await api.providerSetActive(next).catch(() => null);
+      if (!r || !r.ok) {
+        toast('切换平台失败，请重试', 'err');
+        renderPanel();
+        return;
+      }
+      state.activeProvider = r.active || '';
+      toast(r.active
+        ? '已切换：之后只派单给「' + p.name + '」的账号，其他平台不参与'
+        : '已恢复：所有平台的账号都可以接单', 'ok');
+      refreshAccounts();
+    });
+    wrap.appendChild(lab);
+  });
+
+  const tip = document.createElement('div');
+  tip.className = 'psw-tip';
+  tip.textContent = active
+    ? '现在只派单给「' + providerName(active) + '」，其他平台不参与（已在跑的任务不受影响）。关掉开关即恢复全部平台。'
+    : '打开某个平台 = 只用它的账号，其他平台不参与，避免两个平台抢同一批任务。全部关闭 = 所有平台都参与。以后新加的平台会自动出现在这里。';
+  wrap.appendChild(tip);
+  return wrap;
+}
+
 function accRowEl(a) {
   const el = document.createElement('div');
   el.className = 'accrow' + (a.id === state.accountId ? ' active' : '');
   const initial = String(a.label || '?').trim().slice(0, 1) || '?';
   const badge = a.badge || 'online';
-  const badgeText = { online: '在线', offline: '掉线', pending: '待登录', quota: '额度用完', loadfail: '加载失败' }[badge] || badge;
+  const badgeText = { online: '在线', offline: '掉线', pending: '待登录', quota: '额度用完', loadfail: '加载失败', workspace: '组织版·不出片', novideo: '未识别视频生成' }[badge] || badge;
   el.innerHTML =
     '<div class="acc-ava" style="background:' + esc(a.color || '#4F86F7') + '">' + esc(initial) + '</div>' +
     '<div class="acc-main">' +
@@ -233,6 +354,23 @@ function accRowEl(a) {
     if (ev.target.closest('.acc-del')) return;
     openAccount(a.id);
   });
+  // 右键徽标：人工标记 / 解除「今日额度用完」。
+  // 核对只能读到页面上明确的提示，「页面没提示」不等于有额度，所以解封必须人工点。
+  const sub = el.querySelector('.acc-sub');
+  if (sub) {
+    sub.title = '右键：标记 / 解除「今日额度用完」';
+    sub.style.cursor = 'context-menu';
+    sub.addEventListener('contextmenu', async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const isQuota = badge === 'quota';
+      const r = await api.setQuota(a.id, !isQuota).catch(() => null);
+      if (!r || !r.ok) { toast('操作失败，请重试', 'err'); return; }
+      toast(isQuota ? '已解除「' + a.label + '」的额度标记（这个号会重新参与派单）'
+        : '已把「' + a.label + '」标为今日额度用完（今天不再派单）', 'ok');
+      refreshAccounts();
+    });
+  }
   el.querySelector('.acc-del').addEventListener('click', async (ev) => {
     ev.stopPropagation();
     const ok = await confirmBox('删除账号', '确定删除「' + a.label + '」吗？<br><span style="color:var(--t3)">只会清掉本机保存的登录态，不会影响平台上的账号。</span>');
@@ -313,6 +451,7 @@ function renderPanelSettings(body) {
 function renderPanelAbout(body) {
   body.innerHTML = '';
   const items = [
+    { icon: 'i-heart', title: '赞助支持', desc: '请 Leon 喝杯咖啡', run: openSupport },
     { icon: 'i-help', title: 'AI 使用说明', desc: '把问题交给你的 AI 修', run: openAiGuide },
     { icon: 'i-shield', title: '免责声明', desc: '使用前请读一遍', run: openDisclaimer }
   ];
@@ -398,7 +537,7 @@ function renderAccountsStage() {
 
 function accCardHtml(a) {
   const badge = a.badge || 'online';
-  const map = { online: ['在线', 'green'], offline: ['掉线', 'rose'], pending: ['待登录', 'amber'], quota: ['额度用完', 'violet'], loadfail: ['加载失败', 'rose'] };
+  const map = { online: ['在线', 'green'], offline: ['掉线', 'rose'], pending: ['待登录', 'amber'], quota: ['额度用完', 'violet'], loadfail: ['加载失败', 'rose'], workspace: ['组织版·不出片', 'amber'], novideo: ['未识别视频生成', 'amber'] };
   const [txt, cls] = map[badge] || [badge, ''];
   return '<div class="pcard" data-acc="' + esc(a.id) + '" style="cursor:pointer">' +
     '<div class="pcard-top">' +
@@ -448,17 +587,41 @@ function renderPlatformsStage() {
       if (p) openProviderDetail(p);
     });
   });
+  // 旧版只给卡片绑了点击，卡片里的「加账号 / 编辑 / 删除」按钮从来没绑事件，
+  // 点了完全没反应（用户实测）。这里补齐，并阻止冒泡到卡片详情。
+  box.querySelectorAll('[data-addacc]').forEach((b) => {
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      addAccountFlow(b.dataset.addacc);
+    });
+  });
+  box.querySelectorAll('[data-edit]').forEach((b) => {
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const p = state.providers.find((x) => x.id === b.dataset.edit);
+      if (p) openProviderForm(p);
+    });
+  });
+  box.querySelectorAll('[data-delprov]').forEach((b) => {
+    b.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const p = state.providers.find((x) => x.id === b.dataset.delprov);
+      if (!p) return;
+      const yes = await confirmBox('删除平台', '确定删除「' + p.name + '」吗？已登录的账号会保留但无法再打开。');
+      if (yes) { await api.providerRemove(p.id); refreshProviders(); }
+    });
+  });
 }
 
 function provCardHtml(p) {
   return '<div class="pcard prow" data-prov="' + esc(p.id) + '">' +
-    '<div class="prow-ico"><svg><use href="#i-' + (p.kind === 'doubao' ? 'bolt' : 'layers') + '"/></svg></div>' +
+    '<div class="prow-ico"><svg><use href="#i-' + ((p.kind === 'doubao' || p.kind === 'workbuddy') ? 'bolt' : 'layers') + '"/></svg></div>' +
     '<div class="prow-main">' +
       '<div class="prow-name">' + esc(p.name) +
         '<span class="prow-vendor">' + esc(p.vendor || (p.builtin ? '内置' : '自定义')) + '</span>' +
         (p.builtin ? '<span class="chip accent" style="margin-left:2px">内置</span>' : '') +
       '</div>' +
-      '<div class="prow-note">' + esc(p.note || (p.kind === 'doubao' ? '深度适配 · 图片 / 视频全流程' : '通用适配 · 对话页即可')) + '</div>' +
+      '<div class="prow-note">' + esc(p.note || ((p.kind === 'doubao' || p.kind === 'workbuddy') ? '深度适配 · 图片 / 视频全流程' : '通用适配 · 对话页即可')) + '</div>' +
       '<div class="prow-url">' + esc(p.chatUrl || '') + '</div>' +
     '</div>' +
     '<div class="prow-actions">' +
@@ -577,28 +740,57 @@ async function runDiag() {
   }
 }
 
-// ---- 关于 ----
+// ---- 关于 / 赞助 ----
+const SPONSOR_WX = 'leon2468tutu';
+const SPONSOR_TEXT = '如果帮助到了你，可以请我喝杯咖啡，交流微信：' + SPONSOR_WX;
+
 function renderAboutStage() {
   const box = $('viewAbout');
   box.innerHTML =
     '<div class="card">' +
-      '<div class="card-head"><h3><svg><use href="#i-heart"/></svg>关于</h3><span class="ch-sub">LOOK</span></div>' +
+      '<div class="card-head"><h3><svg><use href="#i-heart"/></svg>关于</h3><span class="ch-sub">LEON</span></div>' +
       '<div class="card-body">' +
-        '<p class="about-lead">这是一个<b>完全跑在你自己电脑上</b>的 AI 视频工具：电商产品图 → 白底主图 → 分镜带货片；也可以直接写一段画面描述，让 AI 出图 / 出片。</p>' +
-        '<ol class="about-list" style="margin-top:14px">' +
-          '<li>视频模型：豆包免费额度（2026.11 为 Seedance 系列）</li>' +
-          '<li>不调用其他厂商模型；多开平台由你自己添加</li>' +
-          '<li>源码开放，可自行修改、二次开发</li>' +
-        '</ol>' +
-        '<div class="btn-row" style="margin-top:16px">' +
-          '<button class="btn" id="btnAiGuide"><svg><use href="#i-help"/></svg>AI 使用说明</button>' +
-          '<button class="btn" id="btnDisc"><svg><use href="#i-shield"/></svg>免责声明</button>' +
+        '<div class="sponsor">' +
+          '<div>' +
+            '<p class="about-lead">这是一个<b>完全跑在你自己电脑上</b>的 AI 视频工具：电商产品图 → 白底主图 → 分镜带货片；也可以直接写一段画面描述，让 AI 出图 / 出片。</p>' +
+            '<p class="about-lead" style="margin-top:10px">' + esc(SPONSOR_TEXT) + '</p>' +
+            '<ol class="about-list">' +
+              '<li>作者：<b>Leon</b></li>' +
+              '<li>交流微信：<span class="wxtag">' + SPONSOR_WX + '</span></li>' +
+              '<li>视频模型：豆包免费额度（2026.11 为 Seedance 系列）</li>' +
+              '<li>不调用其他厂商模型；多开平台由你自己添加</li>' +
+              '<li>源码开放，可自行修改、二次开发</li>' +
+            '</ol>' +
+            '<div class="btn-row" style="margin-top:16px">' +
+              '<button class="btn primary" id="btnSupport2"><svg><use href="#i-coffee"/></svg>请我喝杯咖啡</button>' +
+              '<button class="btn" id="btnAiGuide"><svg><use href="#i-help"/></svg>AI 使用说明</button>' +
+              '<button class="btn" id="btnDisc"><svg><use href="#i-shield"/></svg>免责声明</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sponsor-qr">' +
+            '<img src="assets/sponsor_card.jpg" alt="赞助二维码">' +
+            '<div class="sq-tip">微信扫码 · 请 Leon 喝杯咖啡<br>' + esc(SPONSOR_TEXT) + '</div>' +
+          '</div>' +
         '</div>' +
-        '<p class="hint" style="margin-top:16px">本软件按 MIT 许可开源；使用中产生的费用（如平台用量）由你的账号自行承担。</p>' +
       '</div>' +
     '</div>';
+  $('btnSupport2').addEventListener('click', openSupport);
   $('btnAiGuide').addEventListener('click', openAiGuide);
   $('btnDisc').addEventListener('click', openDisclaimer);
+}
+
+function openSupport() {
+  dialog({
+    title: '赞助支持',
+    sub: 'SUPPORT',
+    body:
+      '<div style="text-align:center">' +
+        '<p class="about-lead" style="margin-bottom:14px">' + esc(SPONSOR_TEXT) + '</p>' +
+        '<img src="assets/sponsor_card.jpg" alt="赞助二维码" style="max-width:300px;width:100%;border:1px solid var(--border);border-radius:4px">' +
+        '<p class="hint" style="margin-top:12px">微信扫码即可 · 交流微信 <b style="color:var(--accent)">' + SPONSOR_WX + '</b></p>' +
+      '</div>',
+    buttons: [{ label: '好的', primary: true }]
+  });
 }
 
 function openAiGuide() {
@@ -648,17 +840,26 @@ async function refreshAccounts() {
   if (state.view === 'accounts') { renderPanel(); renderStage(); }
   else if (state.view === 'board') { renderPanel(); renderHeroStats(); }
   renderLiveStatus();
+  // 建任务面板开着时，账号能力变了要立刻更新可选项（避免还停在已置灰的模式上）
+  try {
+    if (!$('maskCreate').classList.contains('hidden') && typeof applyCapsGate === 'function') applyCapsGate();
+  } catch (e) {}
 }
 
 async function refreshProviders() {
   try { state.providers = await api.providersList(); } catch (e) { state.providers = []; }
+  try { state.activeProvider = (await api.providerActive()) || ''; } catch (e) { state.activeProvider = ''; }
   if (state.view === 'platforms') { renderPanel(); renderStage(); }
+  // 平台列表变了（新加/删除平台），账号页的开关也要跟着变
+  if (state.view === 'accounts') renderPanel();
 }
 
 async function addAccountFlow(providerId) {
   let pid = providerId;
   if (!pid) {
-    const def = state.providers.find((p) => p.id === 'doubao') || state.providers[0];
+    // 平台开关开着时，加号默认加这个平台的号（省一步、也避免加错平台白登录一遍）
+    const def = state.providers.find((p) => p.id === state.activeProvider)
+      || state.providers.find((p) => p.id === 'doubao') || state.providers[0];
     pid = def ? def.id : 'doubao';
     // 多平台时让用户选一下
     if (state.providers.length > 1) {
@@ -682,8 +883,8 @@ function pickProvider() {
   return new Promise((resolve) => {
     const body = '<div class="kindgrid" style="grid-template-columns:repeat(2,1fr)">' +
       state.providers.map((p) =>
-        '<button class="kind" data-pick="' + esc(p.id) + '"><svg><use href="#i-' + (p.kind === 'doubao' ? 'bolt' : 'layers') + '"/></svg>' +
-        '<b>' + esc(p.name) + '</b><i>' + esc(p.builtin ? '内置适配' : '通用适配') + '</i></button>').join('') +
+        '<button class="kind" data-pick="' + esc(p.id) + '"><svg><use href="#i-' + ((p.kind === 'doubao' || p.kind === 'workbuddy') ? 'bolt' : 'layers') + '"/></svg>' +
+        '<b>' + esc(p.name) + '</b><i>' + esc(p.builtin ? '内置深度适配' : '通用适配') + '</i></button>').join('') +
       '</div>';
     const el = dialog({
       title: '选择平台', sub: 'ADD ACCOUNT', body,
@@ -764,10 +965,12 @@ async function togglePage() {
   enterLivePage();
   try {
     const r = await api.taskShowPage(t && t.id ? t.id : '');
-    if (!r || !r.ok) await api.setMode('doubao');
+    // 失败兜底也要带上刚才选的那个号：不带 id 时后端只能猜「正在跑的号」，
+    // 多任务并发下就会点 A 显示 B。
+    if (!r || !r.ok) await api.setMode('doubao', id);
     if (r && r.ok && r.account) toast('正在看：' + r.account);
   } catch (e) {
-    try { await api.setMode('doubao'); } catch (e2) {}
+    try { await api.setMode('doubao', id); } catch (e2) {}
   }
 }
 
@@ -814,7 +1017,7 @@ function openProviderDetail(p) {
     sub: p.builtin ? 'BUILTIN' : 'PROVIDER',
     body:
       '<dl class="kv">' +
-        '<dt>类型</dt><dd>' + (p.kind === 'doubao' ? '深度适配（内置）' : '通用适配') + '</dd>' +
+        '<dt>类型</dt><dd>' + ((p.kind === 'doubao' || p.kind === 'workbuddy') ? '深度适配（内置）' : '通用适配') + '</dd>' +
         '<dt>对话页</dt><dd style="user-select:text">' + esc(p.chatUrl) + '</dd>' +
         '<dt>登录页</dt><dd style="user-select:text">' + esc(p.loginUrl || p.chatUrl) + '</dd>' +
         '<dt>备注</dt><dd>' + esc(p.note || '-') + '</dd>' +
@@ -888,7 +1091,7 @@ async function boot() {
 
   // 导航
   document.querySelectorAll('.rail-item').forEach((b) => {
-    b.addEventListener('click', () => setView(b.dataset.view));
+    b.addEventListener('click', () => activateRail(b.dataset.view));
   });
   document.querySelectorAll('.rail-item').forEach((b) => {
     const tip = b.dataset.tip;
@@ -911,6 +1114,8 @@ async function boot() {
     if ($('maskCreate') && !$('maskCreate').classList.contains('hidden')) return;
     if (state.live) { e.preventDefault(); backToBoard(); }
   });
+  $('btnSupportTop').addEventListener('click', openSupport);
+  $('lnkSupport').addEventListener('click', (e) => { e.preventDefault(); openSupport(); });
   $('avatarMe').addEventListener('click', () => setView('about'));
   $('btnHeroNew').addEventListener('click', () => openCreate());
   $('btnHeroAccounts').addEventListener('click', () => setView('accounts'));
@@ -942,6 +1147,13 @@ async function boot() {
   });
   api.onTaskToast((d) => { if (d && d.text) toast(d.text); });
   api.onAccountsChanged(() => refreshAccounts());
+  // 平台开关 / 平台列表变化：主进程已经落盘，前端跟着刷新（新加的平台立刻进开关）
+  if (api.onProvidersChanged) {
+    api.onProvidersChanged((d) => {
+      if (d && typeof d.active === 'string') state.activeProvider = d.active;
+      refreshProviders();
+    });
+  }
   api.onAccountReady(() => refreshAccounts());
   api.onAccountLogout((d) => { toast('「' + (d.label || '账号') + '」掉线了，点一下重新登录', 'err'); refreshAccounts(); });
   api.onBadgeUpdate(() => refreshAccounts());
@@ -951,6 +1163,13 @@ async function boot() {
     else leaveLivePage();
   });
   api.onViewLocked((d) => { if (d && d.msg) toast(d.msg, 'err'); });
+  // 主进程把页面精准调到某个账号（任务卡「看豆包页面」）后，侧栏高亮跟着走，
+  // 避免出现「高亮是 A、主窗口显示 B」
+  if (api.onViewFocus) api.onViewFocus((d) => {
+    if (!d || !d.id) return;
+    state.accountId = d.id;
+    if (state.view === 'accounts') renderPanel();
+  });
   api.onMenuAdd(() => addAccountFlow());
 
   setView('board');

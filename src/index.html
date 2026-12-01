@@ -55,7 +55,7 @@
       <div class="brand">
         <span class="brand-mark"><svg><use href="#i-bolt"/></svg></span>
         <span class="brand-name">Look</span><span class="brand-sub">视频生成 · AI 多开</span>
-        <span class="brand-badge" id="appVersion">v1.0</span>
+        <span class="brand-badge" id="appVersion">v1.1</span>
       </div>
     </div>
 
@@ -75,6 +75,7 @@
         <svg><use href="#i-eye"/></svg><span id="togglePageTxt">看页面</span>
       </button>
       <button class="icon-btn" id="btnTheme" title="切换深浅色"><svg><use href="#i-moon"/></svg></button>
+      <button class="icon-btn" id="btnSupportTop" title="赞助支持"><svg><use href="#i-coffee"/></svg></button>
       <div class="avatar-me" id="avatarMe" title="Leon">L</div>
     </div>
   </header>
@@ -91,7 +92,7 @@
       </div>
       <div class="rail-group rail-bottom">
         <button class="rail-item" data-view="settings" data-tip="设置"><svg><use href="#i-settings"/></svg></button>
-        <button class="rail-item" data-view="about" data-tip="关于"><svg><use href="#i-heart"/></svg></button>
+        <button class="rail-item" data-view="about" data-tip="关于 / 赞助"><svg><use href="#i-heart"/></svg></button>
       </div>
     </nav>
 
@@ -118,7 +119,9 @@
 
       <div class="panel-foot">
         <div class="foot-row">
-          <span>Look</span>
+          <span>Leon</span>
+          <span class="dot">·</span>
+          <a href="#" id="lnkSupport">请我喝杯咖啡</a>
         </div>
       </div>
     </aside>
@@ -142,7 +145,7 @@
             <div class="feature">
               <span class="f-ico"><svg><use href="#i-sparkle"/></svg></span>
               <b>按商品现编场景</b>
-              <p>14 种视频形态 + 自由构想：泳装去海边、围裙进厨房、台灯留在深夜工位。</p>
+              <p>20 种视频形态 + 自由构想：泳装去海边、围裙进厨房、台灯留在深夜工位。</p>
             </div>
             <div class="feature">
               <span class="f-ico"><svg><use href="#i-users"/></svg></span>
@@ -250,22 +253,30 @@
         <div class="grid2">
           <label class="field">视频形态
             <select id="fFormat">
-              <option value="" selected>自动匹配 · 按商品和卖点挑最合适的</option>
-              <option value="free">AI 自由构想 · 按商品现编一段真实生活</option>
-              <option value="street">街拍漫游</option>
-              <option value="pov">第一人称实拍</option>
-              <option value="ugc">手持实测</option>
-              <option value="skit">情景段子</option>
-              <option value="interview">街头采访</option>
-              <option value="ootd">穿搭型录</option>
-              <option value="food">美食 ASMR</option>
-              <option value="test">硬核实测</option>
-              <option value="beforeafter">前后对比</option>
-              <option value="roomtour">居家漫游</option>
-              <option value="cinematic">电影感广告</option>
-              <option value="pet">萌宠主角</option>
-              <option value="travel">旅拍场景</option>
-              <option value="tutorial">教程三步</option>
+              <option value="" selected>AI 自动构思 · 按商品和卖点挑最合适的拍法</option>
+              <option value="free">AI 自由构想 · 现编一个生活场景/段子/博主日常（最不像广告）</option>
+              <option value="street">街拍漫游 · 放进真实城市生活随手拍</option>
+              <option value="pov">第一人称实拍 · POV 从头用到尾</option>
+              <option value="ugc">手持实测 · 在家架着手机讲真实体验</option>
+              <option value="skit">情景段子 · 先演小麻烦再用它解决</option>
+              <option value="interview">街头采访 · 路人真实反应 + 试用</option>
+              <option value="ootd">穿搭型录 · 上身走两步、转个身</option>
+              <option value="food">美食 ASMR · 下锅切开倒出入口</option>
+              <option value="test">硬核实测 · 落水承重摔打连轴转</option>
+              <option value="beforeafter">前后对比 · 一半脏一半干净同框</option>
+              <option value="roomtour">居家漫游 · 镜头走过一个真实的家</option>
+              <option value="cinematic">电影感广告 · 卖感觉不卖参数</option>
+              <option value="pet">萌宠主角 · 宠物的真实反应就是证明</option>
+              <option value="travel">旅拍场景 · 海边山野公路，商品是旅伴</option>
+              <option value="tutorial">教程三步 · 三步演示完打消阻力</option>
+              <optgroup label="高流量形态（2026-11 新增）">
+                <option value="abstract">抽象发疯 · 一本正经做荒谬的事，先笑再看货</option>
+                <option value="meme">热梗复刻 · 借梗的结构，不复刻某条视频</option>
+                <option value="twist">剧情反转 · 前半段像别的事，中段反转</option>
+                <option value="festival">节日仪式 · 先把氛围做起来再亮商品</option>
+                <option value="stack">堆量开箱 · 一整箱一整排，量就是说服力</option>
+                <option value="myth">答疑打假 · 当面回答"是不是智商税"</option>
+              </optgroup>
             </select>
           </label>
           <label class="field">提示词来源
@@ -275,6 +286,17 @@
             </select>
           </label>
         </div>
+        <div class="hint" id="formatHint">填上商品名和卖点，下面会即时给出「自动构思」匹配到的形态与调性；也可以在上面手动指定，调性会跟着形态自动适配。</div>
+        <div class="ck-box" id="ckSteps" style="margin-top:8px">
+          <b style="font-size:var(--fs-sm)">本次做哪些环节</b>
+          <div class="ck-group" style="border:none;background:none;padding:6px 0 0;margin:0">
+            <label class="ck"><input type="checkbox" id="fDoImage" checked><span>① 图片处理</span></label>
+            <label class="ck"><input type="checkbox" id="fDoPrompt" checked><span>② 提示词</span></label>
+            <label class="ck"><input type="checkbox" id="fDoVideo" checked><span>③ 视频生成</span></label>
+          </div>
+          <p class="hint" style="margin:6px 0 0">全勾＝完整流程；只想要其中几步就取消对应勾选（至少留一个，视频要靠前面两步的产物）。「补充要求」里写「不用处理图片 / 不用写提示词 / 不用出视频」也会自动取消对应勾选。</p>
+        </div>
+
       </div>
 
       <div class="pane hidden" id="paneOther">
@@ -324,8 +346,10 @@
         <label class="ck"><input type="checkbox" id="fNoText" checked><span>不出现字幕</span></label>
         <label class="ck"><input type="checkbox" id="fNoVoice" checked><span>不出现台词</span></label>
         <label class="ck"><input type="checkbox" id="fNoAmbient"><span>连背景人声也不要</span></label>
+        <label class="ck"><input type="checkbox" id="fSfxOnly"><span>只要音效（只留现场动作声与材质声）</span></label>
+        <label class="ck"><input type="checkbox" id="fBgmOnly"><span>只要背景音乐（一条干净的音乐）</span></label>
       </div>
-      <div class="hint" id="ckHint">默认保留真实背景人声（街上有人说话、店里有顾客），但听不清内容；想彻底静音就勾第三项。</div>
+      <div class="hint" id="ckHint">默认保留真实背景人声（街上有人说话、店里有顾客），但听不清内容；想彻底静音就勾第三项。「只要音效 / 只要背景音乐」二选一，都不勾＝音乐 + 真实音效。</div>
     </div>
 
     <div class="modal-foot">

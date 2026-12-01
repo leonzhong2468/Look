@@ -1,6 +1,6 @@
 // ============================================================
 //  Look v1.0 · 视频生成 + AI 多开 · 视图池架构
-//  作者：Leon
+//  作者：Leon　｜　交流微信：leon2468tutu
 //  新增：任务队列（图片处理→提示词→视频生成→回收→验收）+ 账号轮转
 //  核心思路继承自 doubao-video-multi:
 //    单窗口 + WebContentsView 常驻视图池, 切号=显隐切换(毫秒级,不丢状态)
@@ -14,7 +14,42 @@
 //    7. 权限请求白名单; 关窗最小化到托盘(可关); 单实例锁
 //    8. 登录监控防重入、定时器必清; 昵称提取只在登录成功时执行一次
 // ============================================================
-const { app, BrowserWindow, WebContentsView, ipcMain, Menu, session, shell, Tray, nativeImage, dialog, screen } = require('electron');
+// ---------- 启动自愈：ELECTRON_RUN_AS_NODE（血泪坑，两次排查都栽在这） ----------
+// 这个变量一存在，Chromium 就把 Look.exe 当成「纯 Node 解释器」：
+// 双击时它压根不会加载本文件（直接进 Node REPL，没有 stdin 就立刻退出）——
+// 表现就是「一闪而过 / 双击没反应」，日志一行都不写。
+// 真正兜住双击场景的是启动脚本：`启动（备用）.bat` 会先清掉它，
+// `tools/doctor.ps1` 的「环境变量」检查会把它标出来。
+// 这里管的是另一种场景：工具/脚本显式把 main.js 交给 node 跑（`Look.exe resources/app/main.js`）——
+// 那时能走到这里，清掉变量、以 GUI 方式把自己重新拉起来，并留一条可查记录。
+if (process.env.ELECTRON_RUN_AS_NODE) {
+  const cp0 = require('child_process');
+  const p0 = require('path');
+  const f0 = require('fs');
+  const root0 = p0.join(__dirname, '..', '..');
+  try {
+    const ud0 = p0.join(root0, 'userdata');
+    f0.mkdirSync(ud0, { recursive: true });
+    f0.writeFileSync(
+      p0.join(ud0, '_run-as-node.txt'),
+      new Date().toISOString() + ' 启动时检测到 ELECTRON_RUN_AS_NODE=' + process.env.ELECTRON_RUN_AS_NODE
+        + '（exe 会被当成纯 Node，不建窗口、不写日志）。已自动清掉该变量并以 GUI 方式重新启动。\n',
+      'utf-8'
+    );
+  } catch (e) {}
+  // 只重拉一次：重拉出来的进程带着 LOOK_GUI_RELAUNCH=1，即使变量又被继承也不会无限套娃
+  if (!process.env.LOOK_GUI_RELAUNCH) {
+    const env0 = Object.assign({}, process.env);
+    delete env0.ELECTRON_RUN_AS_NODE;
+    env0.LOOK_GUI_RELAUNCH = '1';
+    try {
+      cp0.spawn(process.execPath, [], { cwd: root0, env: env0, detached: true, stdio: 'ignore' }).unref();
+    } catch (e) {}
+  }
+  process.exit(0);
+}
+
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, session, shell, Tray, nativeImage, dialog, screen, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -30,6 +65,16 @@ const DOWNLOAD_DIR = path.join(DATA_DIR, 'downloads');
 const LOG_FILE = path.join(DATA_DIR, 'app-run.log');
 app.setPath('userData', USER_DIR);
 try { app.setPath('crashDumps', path.join(USER_DIR, 'crashes')); } catch (e) {}
+
+// ---------- 诊断端口（默认关闭，仅本机） ----------
+// config.json 里写 "debugPort": 9222，下次启动会打开 Chromium 本地调试端口。
+// 用途：真机排查「某个板块点不到 / 按钮文案变了 / 页面结构对不上」时，可以直接连页面
+// 看 __DB 探针和真实 DOM，不用靠猜。只监听 127.0.0.1，不写这个键就完全没开。
+// 注意必须在 app ready 之前 appendSwitch，晚了不生效。
+try {
+  const cfg0 = JSON.parse(fs.readFileSync(path.join(USER_DIR, 'config.json'), 'utf-8') || '{}');
+  if (cfg0 && cfg0.debugPort) app.commandLine.appendSwitch('remote-debugging-port', String(cfg0.debugPort));
+} catch (e) {}
 
 // ---------- 上次被强杀 / 断电后的缓存自愈 ----------
 // 强杀后 userdata 里的 GPUCache / Dawn 缓存会留下半截文件，Chromium 下次启动读到
@@ -178,7 +223,24 @@ const PALETTE = ['#4F86F7', '#00B578', '#FF7D00', '#E16531', '#7261A3', '#2BA6A0
 
 // 登录凭证特征: 强凭证(登录后才会出现) 与 匿名/埋点 key
 const AUTH_RE = /sessionid|session_tt|uid_tt|user_tt|user_ticket|login_uid|auth_token|user_token|passport_auth|sid_tt|sso_|store-region/i;
+// 非豆包平台（WorkBuddy 等）的凭证名不固定，按通用语义匹配；仍排除匿名/埋点 key
+const AUTH_RE_GENERIC = /session|auth|token|uid|user|login|sso|ticket|passport|openid|account/i;
 const ANON_RE = /ttwid|s_v_web_id|msToken|bd_ticket|__tea|tea_|flow_|logid|ab_|monitor|rum|perf|gid|vid|csrf|publish|i18next/i;
+
+// 页面级登录判定：Cookie 抓不到/命名特殊时，用工作台实际渲染结果兜底。
+// 这是 WorkBuddy 账号「页面已登录但仍显示待登录」的直接修复点。
+const PAGE_LOGIN_SCRIPT = `(function(){
+  try{
+    var u=String(location.href||'');
+    if(/login[/?]|signin|sign-in|passport/i.test(u)) return false;
+    var t=String(document.body?document.body.innerText:'').slice(0,5000);
+    if(/微信扫码登录|其他登录方式|登录即表示/.test(t)) return false;
+    if(window.__WB && typeof window.__WB.loggedIn==='function') return !!window.__WB.loggedIn();
+    if(/新建任务/.test(t) && /资料库|发现|专家/.test(t)) return true;
+    if(/今天帮你做什么/.test(t)) return true;
+    return false;
+  }catch(e){return false;}
+})()`;
 
 // 豆包客户端安装包（exe/apk/安装器）——页面上到处都是「下载豆包」条幅，
 // 误点一次就会把 7MB 的 exe 下回来当处理图，还会把系统浏览器打开。
@@ -222,6 +284,7 @@ function providerOf(account) {
 }
 
 // ---------- 账号持久化 ----------
+const BG = require('./lib/bg');
 const accountsFile = () => path.join(USER_DIR, 'accounts.json');
 function loadAccounts() {
   try { return JSON.parse(fs.readFileSync(accountsFile(), 'utf-8') || '[]'); } catch (e) { return []; }
@@ -289,7 +352,8 @@ function attachToMain(id) {
     // 切走时：如果之前那个页面正被任务占用（用户是临时调出来看的），
     // 必须送回后台执行窗口，不能就这么摘下来变 hidden——会把正在跑的任务卡死。
     if (leases.has(attachedViewId)) {
-      try { leaseView(attachedViewId, { mode: 'worker' }); } catch (e) {
+      // 用户只是在两个账号之间切换：静默送回后台，别把界面弹回看板
+      try { leaseView(attachedViewId, { mode: 'worker', silent: true }); } catch (e) {
         try { mainWindow.contentView.removeChildView(viewPool.get(attachedViewId)); } catch (e2) {}
       }
     } else {
@@ -312,6 +376,7 @@ function detachFromMain(id) {
 
 // 流水线占用：把页面挪到后台窗口，用户点任何地方都不会打断
 function leaseView(id, meta) {
+  const silent = !!(meta && meta.silent);
   const view = viewPool.get(id);
   if (!view) return false;
   const wasShown = (attachedViewId === id);
@@ -322,18 +387,23 @@ function leaseView(id, meta) {
   leases.set(id, Object.assign({ since: Date.now() }, meta || {}));
   // 多个任务并发时，各账号视图在后台窗口里竖向平铺（每层一个完整页面），
   // 避免全部叠在同一个位置互相盖住；窗口高度随层数自动加高（窗口在屏幕外，不影响使用）。
-  let bounds = workerBounds();
-  const k = leases.size;   // 本次挂进来的是第 k 层
+  const k = leases.size;   // 后台窗口里现在一共几层
+  let canTile = true;
   if (k > 1) {
     try {
       w.setSize(WORKER_W, WORKER_H * k);
       const h = (w.getContentSize() || [])[1] || 0;
-      if (h >= WORKER_H * k) bounds = { x: 0, y: (k - 1) * WORKER_H, width: WORKER_W, height: WORKER_H };
+      canTile = h >= WORKER_H * k;
     } catch (e) {}
   }
-  try { view.setBounds(bounds); } catch (e) {}
-  if (wasShown) {
-    // 用户正在看这个号 → 页面转入后台，界面切回看板并提示一下
+  const boxes = BG.layerBounds(k, WORKER_W, WORKER_H, canTile);
+  // 按「在 leases 里的位置」取层，不能直接用 k-1：重复 lease 同一个号时
+  // leases.size 不涨，用 k-1 会把这一层错给别的号，两个页面叠在一起。
+  const idx = Math.max(0, [...leases.keys()].indexOf(id));
+  try { view.setBounds(boxes[idx] || workerBounds()); } catch (e) {}
+  if (wasShown && !silent) {
+    // 用户正在看这个号 → 页面转入后台，界面切回看板并提示一下。
+    // silent=true 用于"用户只是切到另一个账号"，不能再把界面弹回看板。
     pushToRenderer('ui:mode', { mode: 'tasks' });
     pushToRenderer('view:locked', {
       id, label: (loadAccounts().find(a => a.id === id) || {}).label,
@@ -369,6 +439,57 @@ function releaseView(id) {
   if (!view) return;
   try { if (workerWin && !workerWin.isDestroyed()) workerWin.contentView.removeChildView(view); } catch (e) {}
   try { if (mainWindow && !mainWindow.isDestroyed() && attachedViewId !== id) mainWindow.contentView.removeChildView(view); } catch (e) {}
+  retileWorkerViews();
+}
+
+// 释放后重排：并发任务少了一个号，剩下几层必须往上补位。
+// 不补的话，留在 y=(k-1)*H 的那层会悬在空出来的高度上，窗口也缩不回去，
+// 下一次新挂进来的视图又落在同一层 → 两个页面叠在一起（人工查看会串号）。
+// 窗口在屏幕外，重排对用户完全无感。
+function retileWorkerViews() {
+  if (!workerWin || workerWin.isDestroyed()) return;
+  const ids = [...leases.keys()].filter((id) => {
+    const v = viewPool.get(id);
+    return v && !v.webContents.isDestroyed();
+  });
+  const k = ids.length;
+  try { workerWin.setSize(WORKER_W, WORKER_H * Math.max(1, k)); } catch (e) {}
+  // 窗口高度会被系统/屏幕尺寸夹住：真能铺开才分层，铺不开就都按满屏摆
+  let h = 0;
+  try { h = (workerWin.getContentSize() || [])[1] || 0; } catch (e) {}
+  const boxes = BG.layerBounds(k, WORKER_W, WORKER_H, h >= WORKER_H * k);
+  ids.forEach((id, i) => {
+    try { viewPool.get(id).setBounds(boxes[i]); } catch (e) {}
+  });
+}
+
+// ---------- 后台跑不打扰使用者：系统挂起 / 托盘进度 ----------
+// 视频生成常要十几分钟，中途锁屏或系统待机会把渲染进程挂起，
+// 回来就是「看着在跑、其实没在生成」。只挡「应用挂起」（prevent-app-suspension），
+// 屏幕该黑还黑、不改用户的电源计划；没有任务在跑的瞬间立刻释放。
+const powerGate = BG.createPowerGate({
+  start: () => powerSaveBlocker.start('prevent-app-suspension'),
+  stop: (id) => { try { if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id); } catch (e) {} }
+});
+let lastRuns = [];                     // 最近一次上报的运行中任务（托盘用）
+
+function syncRunState(list) {
+  lastRuns = Array.isArray(list) ? list.slice(0, 20) : [];
+  const n = lastRuns.length;
+  try {
+    const act = powerGate.sync(n);
+    if (act === 'start') log('有 ' + n + ' 个任务在后台跑：已阻止系统挂起（屏幕照常关闭，不影响使用电脑）');
+    if (act === 'stop') log('任务都跑完了：已恢复系统正常休眠策略');
+  } catch (e) { log('电源策略切换失败: ' + e.message); }
+
+  if (tray) {
+    try {
+      tray.setToolTip(n
+        ? `${APP_NAME} · 正在跑 ${n} 个任务（后台执行，不占屏幕）`
+        : `${APP_NAME} · 空闲`);
+    } catch (e) {}
+    rebuildTrayMenu();
+  }
 }
 
 // 需要人工过验证 / 用户主动查看时，把正在跑的页面摆到主窗口
@@ -524,11 +645,15 @@ const DETECT_NAME_SCRIPT = `(async (cands) => {
   if (/扫码登录|手机号登录|验证码登录|^登录$/.test(bodyTxt)) return {name:'',source:'login-page'};
   const BAD = /(登录|退出|注册|下载|更多|最近|对话|工作|关于|设置|帮助|反馈|搜索|首页|返回|收起|展开|取消|确定|删除|重命名|新建|热门|推荐|免费|会员|升级|签到|消息|通知|历史|收藏|资料|我的|编辑|分享|复制|清空|全部|加载|暂无|PPT|图像|视频|研究|播客|录音|转写|文档|表格|代码|翻译|创作|技能|云盘|项目|置顶|深度思考|联网|豆包|助手|模型|默认)/i;
   const JUNK = /^(success|succeeded|failed|failure|fail|ok|okay|true|false|null|none|unknown|yes|no|0|1)$/i;
+  // 头像 alt 常是 avatar/头像 这类占位词，不是真昵称，必须排除。
+  // 否则两个号都会存成「avatar」，又都不是「账号 N」，自动识别从此再也不触发 → 永久重名。
+  const PLACEHOLDER = /^(avatar|头像|默认头像|用户头像|我的头像|portrait|profile|head|unnamed|unknown|null)$/i;
   const isName = (t)=>{
     t = clean(t);
     if (!t || t.length<1 || t.length>15) return false;
     if (BAD.test(t)) return false;
     if (JUNK.test(t)) return false;
+    if (PLACEHOLDER.test(t)) return false;
     if (/^[0-9.-]+$/.test(t)) return false;
     return true;
   };
@@ -606,6 +731,23 @@ const DETECT_NAME_SCRIPT = `(async (cands) => {
     });
     if (found.length) return {name:found[0], source:'logout-container'};
   }
+  // ---- 策略1.5: 页面上直接显示的账号名（头像旁带下拉箭头的那种，如「用户72396530722」）----
+  // 豆包把昵称渲染在左下角账号区；之前只靠头像 alt 抓到占位词 avatar，
+  // 这里直接读可见文本，专治 avatar/头像这类假名。
+  try {
+    const hits = [];
+    [...document.querySelectorAll('*')].forEach(el=>{
+      if (el.children.length>0) return;
+      const t = clean(el.textContent || '');
+      if (!isName(t)) return;
+      // 带「用户+数字」形态的优先（豆包默认昵称）
+      if (/^用户\\s*[0-9A-Za-z_\\-]{4,}$/.test(t)) hits.push({t, score:2});
+    });
+    if (hits.length) {
+      hits.sort((a,b)=>b.score-a.score);
+      return {name:hits[0].t, source:'visible-user-name'};
+    }
+  } catch(e) {}
   // ---- 策略2: localStorage 用户信息字段 ----
   try {
     for (let i=0;i<localStorage.length;i++){
@@ -640,7 +782,15 @@ async function tryAutoRename(accountId, force) {
   const list = loadAccounts();
   const acc = list.find(a => a.id === accountId);
   if (!acc || acc.pending) return;
-  if (!force && !/^账号\s*\d+$/.test(acc.label)) return;  const v = viewPool.get(accountId);
+  // 昵称识别脚本读的是豆包的账号接口 / 左下角账号区。WorkBuddy 这类工作台
+  // 没有这套结构，硬跑只会把侧栏文字当成名字写进账号，所以只对豆包生效。
+  if ((providerOf(acc) || {}).kind !== 'doubao') return;
+  const provName = String((providerOf(acc)).name || '');
+  const isDefaultName = /^账号\s*\d+$/.test(acc.label) ||
+    (!!provName && acc.label.startsWith(provName) && /^\s*\d+$/.test(acc.label.slice(provName.length)));
+  // 占位名(avatar/头像…)也算「还没起名」，否则这类号会让自动识别永远不再触发
+  if (!force && !isDefaultName && !isGenericName(acc.label)) return;
+  const v = viewPool.get(accountId);
   if (!v || v.webContents.isDestroyed()) return;
   await new Promise(r => setTimeout(r, 3000));
   try {
@@ -688,6 +838,158 @@ async function tryAutoRename(accountId, force) {
   } catch (e) { log('昵称识别异常: ' + e.message); }
 }
 
+// ---------- 「豆包工作」组织版主动检测（页面加载后打标，调度自动跳过） ----------
+// 判据必须与 lib/page-agent.js 的 __DB.workspace() 完全一致：
+// 个人版新版也有「新工作任务/工作台/资料库」侧栏，所以侧栏词绝不能单独当判据；
+// 只要底栏出现「视频生成」技能入口或输入框是「发消息或按住空格说话」，一律判个人版。
+const WORKSPACE_CHECK_SCRIPT = `(() => {
+  const norm = s => String(s || '').replace(/\\s+/g, ' ').trim();
+  const txt = norm(document.body && document.body.innerText || '');
+  const phs = [...document.querySelectorAll('[data-placeholder],[placeholder]')]
+    .map(e => String(e.getAttribute('data-placeholder') || e.getAttribute('placeholder') || ''))
+    .filter(Boolean);
+  const hasSkill = [...document.querySelectorAll('button,[role=button],span,div,a')].some(e => {
+    const own = norm(e.innerText || '');
+    const aria = norm((e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title'))) || '');
+    return ['视频生成','图像生成','PPT 生成','帮我写作'].some(w => own === w || aria === w);
+  });
+  if (hasSkill) return { on: false, why: 'personal-skill' };
+  if (phs.some(p => /发消息或按住空格说话|按住空格说话/.test(p))) return { on: false, why: 'personal-composer' };
+  const sig = [];
+  if (/豆包工作[，,]?\\s*让\\s*AI\\s*帮你干活|让\\s*AI\\s*帮你干活/.test(txt)) sig.push('slogan');
+  if (/豆包工作\\s*[›>»]/.test(txt)) sig.push('brand');
+  if (phs.some(p => /发消息或创建任务|创建任务/.test(p))) sig.push('composer');
+  if (/新工作任务/.test(txt) && /工作台/.test(txt) && /自动任务|定时任务/.test(txt)) sig.push('sidebar');
+  if (/云电脑/.test(txt) && /使用技能|@添加资料/.test(txt)) sig.push('workbar');
+  return { on: sig.length >= 2, sig };
+})()`;
+
+async function checkWorkspaceBadge(accountId) {
+  // 用户自己加的其他平台没有这套工作台，别拿豆包的判据去误判
+  const acc0 = loadAccounts().find(a => a.id === accountId);
+  if (!acc0 || (providerOf(acc0) || {}).kind !== 'doubao') return;
+  const v = viewPool.get(accountId);
+  if (!v || v.webContents.isDestroyed()) return;
+  try {
+    const res = await v.webContents.executeJavaScript(WORKSPACE_CHECK_SCRIPT, true);
+    if (res && res.on) {
+      if (badges.get(accountId) !== 'workspace') {
+        markBadge(accountId, 'workspace');
+        log('[组织版检测] ' + accountId + ' 是「豆包工作」工作台（' + (res.sig || []).join('/') + '），已标记，调度自动跳过');
+      }
+    } else if (res && res.why && badges.get(accountId) === 'workspace') {
+      // 只有拿到明确的个人版反证才解除，DOM 还没渲染完时不动，避免标记抖动
+      markBadge(accountId, 'online');
+      log('[组织版检测] ' + accountId + ' 已切回个人版，解除组织版标记');
+    }
+  } catch (e) {}
+}
+
+// ---------- 账号名归一化：根治「两个号都叫 avatar」这类重名 ----------
+// 占位名 = 从头像 alt 抓来的假名 + 默认名。这类名字不算真昵称，需要重新识别。
+function isGenericName(label) {
+  return /^(账号\s*\d+|avatar|头像|默认头像|用户头像|我的头像|portrait|profile|head|unnamed|unknown|null)$/i
+    .test(String(label || '').trim());
+}
+
+// 单次强制识别真昵称（不等待、不重试、不局限于默认名）——供归一化使用
+async function detectNicknameOnce(accountId) {
+  const acc = loadAccounts().find(a => a.id === accountId);
+  if (!acc || acc.pending) return '';
+  // 同上：只有豆包有稳定的昵称来源，其他平台不猜（宁可保留原名，也别写进垃圾名）
+  if ((providerOf(acc) || {}).kind !== 'doubao') return '';
+  const v = viewPool.get(accountId);
+  if (!v || v.webContents.isDestroyed()) return '';
+  let cands = [];
+  try {
+    const ses = session.fromPartition('persist:' + accountId);
+    if (ses && Array.isArray(ses.__apiLog)) cands = ses.__apiLog.slice();
+  } catch (e) {}
+  const script = '(' + DETECT_NAME_SCRIPT + ')(' + JSON.stringify(cands) + ');';
+  try {
+    const res = await v.webContents.executeJavaScript(script, true);
+    const name = res && res.name ? String(res.name).trim() : '';
+    const src = String((res && res.source) || '');
+    if (!name || isGenericName(name) || /^(exception|login-page|none)/.test(src)) return '';
+    return name;
+  } catch (e) { return ''; }
+}
+
+// 归一化入口：占位名/重名 → 读真名修正 → 兜底加序号 → 按中文名排序，全部落盘。
+// 触发时机：启动预热后、登录成功、手动改名、手动识别昵称、页面加载（占位/重名时）。
+async function normalizeAccountLabels(reason) {
+  let list = loadAccounts();
+  if (!list.length) return;
+  // 以添加时间为稳定基线，保证「谁保留原名」可预期（先加的在前）
+  list = list.slice().sort((a, b) => (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0));
+  const counts = {};
+  list.forEach(a => { const k = String(a.label || '').trim(); counts[k] = (counts[k] || 0) + 1; });
+  const used = new Set(list.map(a => String(a.label || '').trim()));
+  const kept = {};   // base → 该名字已被占用的次数：第一个保留原名/真名，后续加序号
+  let changed = false;
+
+  for (const a of list) {
+    if (a.pending) continue;
+    const orig = String(a.label || '').trim();
+    // 只对「占位名」或「重名」动手，用户起的正常名字一律不动
+    if (!isGenericName(orig) && (counts[orig] || 0) <= 1) continue;
+
+    const real = await detectNicknameOnce(a.id);
+    // 真名可用（不撞车）：直接用真名，并记为已占用一次
+    if (real && real !== orig && !used.has(real)) {
+      used.delete(orig);
+      a.label = real;
+      used.add(real);
+      const rb = real.replace(/\s*#\d+$/, '');
+      kept[rb] = (kept[rb] || 0) + 1;
+      changed = true;
+      log(`账号名修正[${reason}]: ${orig} → ${real}（真实昵称）`);
+      continue;
+    }
+    // 识别不到真名 / 真名撞车：base 优先用真名（撞车也带真名语义），否则用原名
+    const base = (real && real !== orig) ? real : orig.replace(/\s*#\d+$/, '');
+    kept[base] = (kept[base] || 0) + 1;
+    if (kept[base] === 1) continue;  // 该名字的第一个：保留原名/真名
+    let n = 2, cand;
+    do { cand = base + ' #' + (n++); } while (used.has(cand));
+    a.label = cand;
+    used.add(cand);
+    changed = true;
+    log(`账号名修正[${reason}]: ${orig} → ${cand}（自动去重）`);
+  }
+  if (changed) saveAccounts(list);
+
+  // 排序：中文名优先（numeric），同名再按添加时间，顺序稳定不抖动
+  const sorted = list.slice().sort((a, b) => {
+    const c = String(a.label || '').localeCompare(String(b.label || ''), 'zh-CN', { numeric: true });
+    return c !== 0 ? c : (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0);
+  });
+  const orderChanged = sorted.some((a, i) => a.id !== list[i].id);
+  if (orderChanged) { saveAccounts(sorted); changed = true; }
+  if (changed) {
+    pushToRenderer('accounts:changed', { reason: 'normalize-labels' });
+    try { rebuildTrayMenu(); } catch (e) {}
+    log(`账号名归一化完成[${reason}]: ` + sorted.map(a => a.label).join(' / '));
+  }
+}
+
+// 防抖调度：多个视图同时加载完会连着触发，合并成一次，避免并发归一化互相覆盖
+let normalizeTimer = null;
+let normalizing = false;
+function scheduleNormalize(reason) {
+  // 已有待执行的归一化就不再重置定时器：多个视图先后加载完会连着触发，
+  // 若每次都 clearTimeout 会把执行无限推后，反而永远不跑。
+  if (normalizeTimer || normalizing) return;
+  normalizeTimer = setTimeout(async () => {
+    normalizeTimer = null;
+    if (normalizing) return;
+    normalizing = true;
+    try { await normalizeAccountLabels(reason); }
+    catch (e) { log('账号名归一化异常: ' + e.message); }
+    finally { normalizing = false; }
+  }, 2500);
+}
+
 // ---------- 视图池 ----------
 function markBadge(id, st) {
   badges.set(id, st);
@@ -708,6 +1010,8 @@ function createViewForAccount(account) {
     }
   });
   view.__retries = 0;
+  view.__navGen = 0;          // 导航代号：旧的重试定时器遇到新导航自动作废
+  view.__retryTimer = null;
   const wc = view.webContents;
   // 后台执行时页面不能降级：否则豆包输入框会变成不可交互的副本
   try { wc.setBackgroundThrottling(false); } catch (e) {}
@@ -731,20 +1035,49 @@ function createViewForAccount(account) {
     log('加载失败: ' + account.id + ' code=' + code + ' url=' + url);
     if (view.__retries < 3) {
       view.__retries++;
-      setTimeout(() => {
-        try { if (!wc.isDestroyed()) wc.loadURL(startUrl); } catch (err) {}
+      const gen = Number(view.__navGen) || 0;
+      if (view.__retryTimer) clearTimeout(view.__retryTimer);
+      view.__retryTimer = setTimeout(() => {
+        view.__retryTimer = null;
+        // 驱动已经拿到输入框并升过代号：这次重试作废，别把跑到一半的任务打断
+        if ((Number(view.__navGen) || 0) !== gen) return;
+        try {
+          if (!wc.isDestroyed()) wc.loadURL(startUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+        } catch (err) {}
       }, 1200 * view.__retries);
     } else {
       markBadge(account.id, 'loadfail');
     }
   });
   wc.on('did-finish-load', () => {
+    view.__navGen = (Number(view.__navGen) || 0) + 1;
+    if (view.__retryTimer) { clearTimeout(view.__retryTimer); view.__retryTimer = null; }
     view.__retries = 0;
     const acc = loadAccounts().find(a => a.id === account.id);
     if (acc && acc.pending) markBadge(account.id, 'pending');
     else if (badges.get(account.id) !== 'offline') markBadge(account.id, 'online');
     // 已登录但仍是默认名的账号: 页面每次加载完自动尝试识别昵称
     if (acc && !acc.pending) setTimeout(() => tryAutoRename(account.id, false), 1000);
+    // 占位名(avatar/头像等)或重名: 页面加载完触发归一化，读真名/加序号去重+排序
+    if (acc && !acc.pending) {
+      const all = loadAccounts();
+      const dup = all.filter(x => x.label === acc.label).length > 1;
+      if (isGenericName(acc.label) || dup) setTimeout(() => scheduleNormalize('页面加载'), 1500);
+    }
+    // 组织版「豆包工作」检测：页面文案/底栏渲染比 DOM 就绪晚，延迟两档各探一次。
+    // 检测是纯读 DOM，不改页面，也不会打断正在跑的任务。
+    if (acc && !acc.pending) {
+      setTimeout(() => checkWorkspaceBadge(account.id), 2600);
+      setTimeout(() => checkWorkspaceBadge(account.id), 6500);
+    }
+    // 额度核对：页面刚加载完时顺手看一眼有没有「今日额度用完」横幅（只增不清）。
+    // 号闲着的时候也能发现，不再只靠跑任务时读最后一条消息（那会漏，调度继续派单白等超时）。
+    // 正在跑任务的号（被 lease）跳过：任务自己在关键节点会核，别在人家操作页面时插一脚。
+    if (acc && !acc.pending && !isLeased(account.id)) {
+      setTimeout(() => {
+        try { if (ext) ext.auditQuota({ ids: [account.id], reason: '页面加载' }); } catch (e) {}
+      }, 3200);
+    }
   });
 
   // 弹窗一律交给系统浏览器；但「下载豆包客户端」这类链接直接丢掉，不打开浏览器
@@ -758,9 +1091,10 @@ function createViewForAccount(account) {
     return { action: 'deny' };
   });
 
-  wc.loadURL(startUrl).then(() => {
+  // 只等 DOM：资源重/网络抖动时 load 事件 30s 超时不代表页面不可用
+  wc.loadURL(startUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).then(() => {
     log('视图加载完成: ' + account.label + '（' + prov.name + '）');
-  }).catch((e) => log('视图加载失败: ' + account.label + ' ' + e.message));
+  }).catch((e) => log('视图加载等待超时，继续按页面实际状态运行: ' + account.label + ' ' + e.message));
   return view;
 }
 
@@ -800,14 +1134,16 @@ function setActiveAccount(id) {
   if (!account) return false;
 
   if (leases.has(id) && leases.get(id).mode !== 'main') {
+    // 旧行为：只改高亮不挂页面 → 右侧还停在上一个账号，看起来"切不动/卡住"。
+    // 现在：用户明确要看得账号，就临时接管到主窗口；CDP 自动化不受影响。
     activeAccountId = id;
     prefs.lastActiveId = id;
     savePrefs();
-    log('该账号页面正在后台执行任务，保持后台: ' + account.label);
-    pushToRenderer('view:locked', {
-      id, label: account.label,
-      msg: '「' + account.label + '」正在后台执行任务，页面不会切到前台（免得打断生成）'
-    });
+    const ok = takeoverView(id);
+    if (ok && leases.has(id)) leases.get(id).mode = 'main';
+    log(ok ? '用户查看后台执行中的账号，已临时接管: ' + account.label
+           : '后台账号接管失败: ' + account.label);
+    pushToRenderer('active:changed', { id, takeover: !!ok });
     return true;
   }
 
@@ -846,9 +1182,38 @@ function clearMonitor(id) {
 
 async function checkStrongCookie(accountId) {
   try {
-    const cookies = await session.fromPartition('persist:' + accountId).cookies.get({ domain: '.doubao.com' });
-    return cookies.some(c => !ANON_RE.test(c.name) && AUTH_RE.test(c.name));
+    const acc = loadAccounts().find(a => a.id === accountId);
+    const prov = providerOf(acc || { providerId: 'doubao' });
+    const domains = (prov.cookieDomains && prov.cookieDomains.length) ? prov.cookieDomains : ['.doubao.com'];
+    const ses = session.fromPartition('persist:' + accountId);
+    let cookies = [];
+    for (const d of domains) {
+      try { cookies = cookies.concat(await ses.cookies.get({ domain: d })); } catch (e) {}
+    }
+    const seen = new Set();
+    cookies = cookies.filter(c => {
+      const k = c.domain + '|' + c.name;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const re = prov.kind === 'doubao' ? AUTH_RE : AUTH_RE_GENERIC;
+    return cookies.some(c => !ANON_RE.test(c.name) && re.test(c.name));
   } catch (e) { return false; }
+}
+
+async function checkPageLogin(accountId) {
+  const v = viewPool.get(accountId);
+  if (!v || v.webContents.isDestroyed()) return false;
+  try { return !!(await v.webContents.executeJavaScript(PAGE_LOGIN_SCRIPT, true)); }
+  catch (e) { return false; }
+}
+
+// 统一登录判定：豆包仍以强凭证 Cookie 为准；其他平台允许页面级兜底
+async function hasLogin(accountId, prov) {
+  if (await checkStrongCookie(accountId)) return { ok: true, by: 'cookie' };
+  if (prov && prov.kind !== 'doubao' && (await checkPageLogin(accountId))) return { ok: true, by: 'page' };
+  return { ok: false, by: '' };
 }
 
 function startLoginMonitor(accountId) {
@@ -877,6 +1242,8 @@ function startLoginMonitor(accountId) {
       pushToRenderer('account:ready', { id: accountId, label: acc.label });
       // 登录成功后自动识别昵称(走统一的多策略识别)
       setTimeout(() => tryAutoRename(accountId, false), 2000);
+      // 新号落地后触发归一化：真名优先，重名自动加序号并排序
+      setTimeout(() => scheduleNormalize('新账号登录'), 3500);
     } else {
       markBadge(accountId, 'pending');
       pushToRenderer('account:login-timeout', { id: accountId });
@@ -885,9 +1252,11 @@ function startLoginMonitor(accountId) {
 
   const pollAll = async () => {
     if (m.done) return;
-    const hasAuth = await checkStrongCookie(accountId);
-    if (hasAuth) {
-      log('登录成功(强凭证cookie): ' + accountId);
+    const accNow = loadAccounts().find(a => a.id === accountId);
+    const prov = providerOf(accNow || {});
+    const r = await hasLogin(accountId, prov);
+    if (r.ok) {
+      log('登录成功(' + (r.by === 'cookie' ? '强凭证cookie' : '页面工作台') + '): ' + accountId);
       finish('success');
     }
   };
@@ -956,7 +1325,8 @@ function startKeepAlive() {
     const accounts = loadAccounts();
     for (const acc of accounts) {
       if (acc.pending) continue;
-      const has = await checkStrongCookie(acc.id);
+      const prov = providerOf(acc);
+      const has = (await hasLogin(acc.id, prov)).ok;
       const cur = badges.get(acc.id) || 'online';
       if (!has && cur !== 'offline') {
         markBadge(acc.id, 'offline');
@@ -1192,7 +1562,8 @@ function reloadActiveView() {
   const acc = loadAccounts().find(a => a.id === activeAccountId);
   const prov = providerOf(acc);
   v.__retries = 0;
-  v.webContents.loadURL(prov.chatUrl || prov.loginUrl || DOUBAO_URL).catch(() => {});
+  v.__navGen = (Number(v.__navGen) || 0) + 1;
+  v.webContents.loadURL(prov.chatUrl || prov.loginUrl || DOUBAO_URL, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
 }
 
 function selectByIndex(i) {
@@ -1287,6 +1658,13 @@ function buildTray() {
 function rebuildTrayMenu() {
   if (!tray) return;
   const items = [];
+  // 后台在跑什么，托盘里直接能看到 —— 主窗口最小化后用户不用切回来确认
+  if (lastRuns.length) {
+    BG.runMenuLabels(lastRuns, 8).forEach((label, i) => {
+      items.push(i === 0 ? { label, enabled: false } : { label, click: () => ShowMain() });
+    });
+    items.push({ type: 'separator' });
+  }
   const accounts = loadAccounts();
   for (const acc of accounts.slice(0, 15)) {
     items.push({
@@ -1323,6 +1701,9 @@ ipcMain.handle('accounts:list', () => {
       providerId: a.providerId || 'doubao',
       providerName: prov.name,
       providerKind: prov.kind,
+      // 平台能力：前端建任务时据此置灰「参考图 / 电商」这些它接不住的入口，
+      // 不再让人建完任务、排到队里才发现这个号根本收不了图。
+      providerCaps: prov.caps || { refImages: true, ecom: true, text2image: true, text2video: true },
       badge: a.pending ? 'pending'
         : (a.quotaDate === today ? 'quota' : (badges.get(a.id) || 'online')),
       quotaNote: a.quotaDate === today ? (a.quotaNote || '今日视频额度已用完') : ''
@@ -1331,17 +1712,48 @@ ipcMain.handle('accounts:list', () => {
 });
 // ---------- AI 平台注册表：内置豆包，其余平台用户自己加 ----------
 ipcMain.handle('providers:list', () => providerStore.list().map(p => Object.assign({}, p)));
-ipcMain.handle('providers:add', (e, input) => providerStore.add(input || {}));
+ipcMain.handle('providers:add', (e, input) => {
+  const r = providerStore.add(input || {});
+  // 新加的平台要立刻出现在账号页的开关里（不重启就生效）
+  if (r.ok) pushToRenderer('providers:changed', { active: providerStore.getActive() });
+  return r;
+});
 ipcMain.handle('providers:update', (e, id, patch) => providerStore.update(id, patch || {}));
-ipcMain.handle('providers:remove', (e, id) => providerStore.remove(id));
+ipcMain.handle('providers:remove', (e, id) => {
+  const r = providerStore.remove(id);
+  if (r.ok) pushToRenderer('providers:changed', { active: providerStore.getActive() });
+  return r;
+});
+// 平台开关：打开某个平台 = 只派单给它的账号；'' = 全部平台都参与
+ipcMain.handle('providers:active', () => providerStore.getActive());
+ipcMain.handle('providers:setActive', (e, id) => {
+  const r = providerStore.setActive(id);
+  if (!r.ok) return r;
+  const name = r.active ? (providerOf({ providerId: r.active }).name || r.active) : '';
+  log(r.active ? `[平台] 派单平台切换为「${name}」，其他平台账号暂不参与` : '[平台] 派单平台恢复为「全部平台」');
+  pushToRenderer('providers:changed', { active: r.active });
+  return r;
+});
 
 ipcMain.handle('accounts:add', async (e, providerId) => await startLoginInView(providerId));
-ipcMain.handle('accounts:select', (e, id) => { setActiveAccount(id); return true; });
+ipcMain.handle('accounts:select', (e, id) => {
+  setActiveAccount(id);
+  // 从账号矩阵点开某个号 = 用户明确要看这个号。必须把界面模式同步成「页面」并锁焦，
+  // 否则 uiMode 还停在 tasks：窗口缩放时 syncBounds 直接 return，页面视图不会跟着变大，
+  // 而且后面任何一次 setMode('doubao') 都会退回「流水线正在跑的号」→ 点 A 显示 B。
+  try { if (ext) ext.setUiMode({ mode: 'doubao', accountId: id, quiet: true }); } catch (err) {}
+  return true;
+});
 ipcMain.handle('accounts:rename', (e, payload) => {
   const accounts = loadAccounts();
   const acc = accounts.find(a => a.id === payload.id);
-  if (acc) { acc.label = String(payload.label).trim().slice(0, 20); saveAccounts(accounts); }
-  return accounts;
+  if (acc) {
+    acc.label = String(payload.label).trim().slice(0, 20);
+    saveAccounts(accounts);
+    // 用户手动改名若撞名/改成占位名，归一化会读真名或加序号消解
+    scheduleNormalize('手动改名');
+  }
+  return loadAccounts();
 });
 ipcMain.handle('accounts:delete', async (e, id) => {
   const accounts = loadAccounts().filter(a => a.id !== id);
@@ -1362,10 +1774,13 @@ ipcMain.handle('accounts:detectName', async (e, id) => {
     const res = await v.webContents.executeJavaScript(DETECT_NAME_SCRIPT, true);
     const name = res && res.name ? String(res.name).trim() : '';
     if (name) {
+      // 真名撞到别的号时不要直接覆写，交给归一化统一加序号消解
+      const clash = list.some(x => x.id !== id && x.label === name);
       acc.label = name;
       saveAccounts(list);
       pushToRenderer('account:ready', { id, label: name });
-      return { ok: true, name };
+      if (clash) scheduleNormalize('识别昵称撞名');
+      return { ok: true, name, clash };
     }
     return { ok: false, msg: '未能从页面识别到昵称(' + (res ? res.source : '?') + ')' };
   } catch (err) { return { ok: false, msg: err.message }; }
@@ -1425,11 +1840,109 @@ ipcMain.handle('downloads:openFolder', (e, dir) => {
 });
 
 
+// 支持作者: 独立子窗口(原生窗口才能覆盖 WebContentsView)
+let supportWin = null;
+function openSupportWindow() {
+  supTipStop(); // 打开大窗口时收起迷你预览
+  if (supportWin && !supportWin.isDestroyed()) { supportWin.focus(); return; }
+  supportWin = new BrowserWindow({
+    width: 560,
+    height: 780,
+    resizable: true,
+    backgroundColor: '#0A0D11',
+    title: '支持作者',
+    icon: path.join(APP_DIR, 'app.ico'),
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false }
+  });
+  loadPage(supportWin, 'support.html');
+  supportWin.on('closed', () => { supportWin = null; });
+}
+ipcMain.handle('support:open', () => { openSupportWindow(); return true; });
+
+// 悬停迷你预览卡: 无边框/不抢焦点/置顶原生小窗
+// 显示策略: 窗口底部锚定在鼠标位置向上延展; 轮询光标位置——
+//   光标位于 [窗口区域 ∪ 锚点元素] 内则保持, 都离开才隐藏(挪走后消失, 不来回弹)
+let supTipWin = null;
+let supTipPoll = null;
+let supTipZone = null; // { win:{x,y,w,h}, anchor:{x,y,w,h} }
+const SUP_TIP_W = 300, SUP_TIP_H = 480;
+function supTipStop() {
+  if (supTipPoll) { clearInterval(supTipPoll); supTipPoll = null; }
+  supTipZone = null;
+  if (supTipWin && !supTipWin.isDestroyed()) supTipWin.hide();
+}
+function supTipInside(p, r, margin) {
+  const m = margin || 0;
+  return p.x >= r.x - m && p.x <= r.x + r.w + m && p.y >= r.y - m && p.y <= r.y + r.h + m;
+}
+function showSupTipWindow(ax, ay, aw, ah) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const b = mainWindow.getContentBounds();
+  const elX = b.x + (typeof ax === 'number' ? ax : 8);
+  const elY = b.y + (typeof ay === 'number' ? ay : 0);
+  const elW = (typeof aw === 'number' && aw > 0) ? aw : 120;
+  const elH = (typeof ah === 'number' && ah > 0) ? ah : 30;
+
+  let wa;
+  const cur = screen.getCursorScreenPoint();
+  try { wa = screen.getDisplayNearestPoint({ x: cur.x, y: cur.y }).workArea; }
+  catch (e) { wa = { x: 0, y: 0, width: 1920, height: 1040 }; }
+
+  if (!supTipWin || supTipWin.isDestroyed()) {
+    supTipWin = new BrowserWindow({
+      width: SUP_TIP_W, height: SUP_TIP_H,
+      frame: false, resizable: false, movable: false,
+      minimizable: false, maximizable: false,
+      skipTaskbar: true, alwaysOnTop: true,
+      focusable: false, show: false,
+      backgroundColor: '#0A0D11',
+      title: '支持作者',
+      webPreferences: {
+        contextIsolation: true, nodeIntegration: false,
+        preload: path.join(APP_DIR, 'preload.js')
+      }
+    });
+    loadPage(supTipWin, 'support.html');
+    supTipWin.webContents.once('did-finish-load', () => {
+      try { supTipWin.webContents.executeJavaScript("document.body.classList.add('mini');"); } catch (e) {}
+    });
+  }
+
+  // 底部锚定鼠标, 向上延展; 水平从锚点元素左缘向右
+  let ty = cur.y - SUP_TIP_H - 6;
+  if (ty < wa.y + 8) ty = wa.y + 8;
+  let tx = Math.min(Math.max(wa.x + 8, elX), wa.x + wa.width - SUP_TIP_W - 8);
+  supTipWin.setPosition(tx, ty);
+  supTipWin.showInactive();
+
+  supTipZone = {
+    win: { x: tx, y: ty, w: SUP_TIP_W, h: SUP_TIP_H },
+    anchor: { x: elX, y: elY, w: elW, h: elH }
+  };
+  if (!supTipPoll) {
+    supTipPoll = setInterval(() => {
+      if (!supTipZone) return;
+      let p;
+      try { p = screen.getCursorScreenPoint(); } catch (e) { return; }
+      const inWin = supTipInside(p, supTipZone.win, 8);
+      const inAnchor = supTipInside(p, supTipZone.anchor, 4);
+      if (!inWin && !inAnchor) supTipStop();
+    }, 150);
+  }
+}
+ipcMain.on('support:tipShow', (e, pos) => {
+  showSupTipWindow(pos && pos.ax, pos && pos.ay, pos && pos.aw, pos && pos.ah);
+});
+ipcMain.on('support:tipHide', () => supTipStop());
+
 // ---------- 装配任务流水线扩展 ----------
 ext = EXT.create({
   app, USER_DIR, DOWNLOAD_DIR, log,
   providerOf, providerStore,
   loadAccounts, saveAccounts, setActiveAccount, createViewForAccount, viewPool, badges,
+  // 用户点「继续」时给运行期坏号一次翻身机会：页面可能已经切回个人空间了
+  checkWorkspaceBadge,
   pushToRenderer,
   mainWindow: () => mainWindow,
   getActiveId: () => activeAccountId,
@@ -1441,6 +1954,8 @@ ext = EXT.create({
   leasedIds: () => [...leases.keys()],
   detachView: (id) => detachFromMain(id),
   getAutoId: () => autoAccountId,
+  // 运行态上报：托盘显示「正在跑几个任务」+ 任务期间阻止系统挂起
+  onRunsChanged: (list) => { try { syncRunState(list); } catch (e) {} },
   setAutoId: (id) => {
     autoAccountId = id || null;
     // 记住「最近一次跑任务的号」，任务结束后用户点「看页面」看到的就是它
@@ -1452,7 +1967,11 @@ log('流水线扩展已装配');
 // ---------- 单实例 ----------
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
-  app.quit();
+  // 抢不到锁就直接退净：app.quit() 是异步的，whenReady 照样会跑起来建窗口、
+  // 预热所有账号视图，同一个 userdata 被两个实例同时写，表现就是
+  // 「视图加载失败 / 渲染进程 crashed / 侧栏状态互相打架」。
+  log('已有实例在运行，本实例退出');
+  app.exit(0);
 } else {
   app.on('second-instance', () => ShowMain());
 }
@@ -1467,13 +1986,36 @@ app.whenReady().then(() => {
   startKeepAlive();
   // 后台执行窗口提前建好：第一个任务开始时不用等窗口创建
   setTimeout(() => { try { ensureWorkerWin(); } catch (e) { log('后台执行窗口预建失败: ' + e.message); } }, 600);
-  setTimeout(bootWarmup, 800);
+  setTimeout(async () => {
+    try { await recoverPendingLogin(); } catch (e) { log('待登录账号恢复失败: ' + e.message); }
+    try { bootWarmup(); } catch (e) { log('warmup 失败: ' + e.message); }
+  }, 800);
   setInterval(rebuildTrayMenu, 15000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
 }).catch((e) => log('whenReady 失败: ' + e.message));
+
+// 启动恢复: 待登录账号若分区里仍有平台凭证，直接转正（WorkBuddy 等通用平台）
+async function recoverPendingLogin() {
+  const accounts = loadAccounts();
+  let changed = false;
+  for (const a of accounts) {
+    if (!a.pending) continue;
+    const p = providerOf(a);
+    if (!p || p.kind === 'doubao') continue;
+    if (await checkStrongCookie(a.id)) {
+      a.pending = false;
+      a.addedAt = Date.now();
+      changed = true;
+      markBadge(a.id, 'online');
+      pushToRenderer('account:ready', { id: a.id, label: a.label });
+      log('启动恢复登录态: ' + a.label + '（' + p.name + '）');
+    }
+  }
+  if (changed) saveAccounts(accounts);
+}
 
 // 启动预热: 恢复上次激活账号; 其余已登录账号后台建视图(全部在线+触发昵称识别)
 function bootWarmup() {
@@ -1493,6 +2035,8 @@ function bootWarmup() {
       }
     }, 2500 + i * 1500);
   });
+  // 启动后统一做一次账号名归一化（上次遗留的重名/占位名这次根治）
+  setTimeout(() => scheduleNormalize('启动预热'), 4000 + others.length * 1500);
 }
 
 app.on('window-all-closed', () => {
