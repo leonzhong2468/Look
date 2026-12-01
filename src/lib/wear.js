@@ -14,6 +14,8 @@
 //   · 每个部位都带一条禁忌（穿反、戴后脑、悬空、只拿在手里晃），这是必要的。
 // ============================================================
 
+const FW = require('./footwear');
+
 const PARTS = {
   foot: {
     key: 'foot', label: '脚部', zone: '脚踝以下',
@@ -22,6 +24,17 @@ const PARTS = {
     seat: '鞋要完整套在脚上：鞋头在脚趾前、后跟包住脚跟、鞋带或魔术贴压在脚背上，脚背不鼓包',
     frame: '只拍到小腿以下，不露正脸；需要人时给侧身站姿或走动的下半身',
     ban: '不要出现没穿就走路、不要穿反左右脚、不要出现第三只鞋、不要让鞋比脚大一圈',
+  },
+  // 第 61 条：拖鞋 / 凉拖 / 人字拖 / 穆勒 没有鞋舌、没有鞋带。
+  // 以前它们共用 foot 的文案，提示词里写「拉一下鞋舌」「鞋带压在脚背上」，
+  // 模型就在凉拖上硬画鞋带（用户实测翻车点）。
+  footOpen: {
+    key: 'foot', label: '脚部', zone: '脚踝以下',
+    wear: '光脚从后跟处直接踩进去，脚趾顶到鞋头，再用脚后跟压一下让鞋跟贴合',
+    closeup: '镜头压到脚踝高度贴着地面拍，画面下半部是鞋面与脚背的贴合线，能看清鞋头开口和后跟包覆',
+    seat: '整只脚踩在鞋面上，脚趾不越出鞋头、脚后跟落在鞋跟里，左右各一只；鞋面是完整的一片，不加任何束带',
+    frame: '只拍到小腿以下，不露正脸；需要人时给侧身站姿或走动的下半身',
+    ban: '不要出现没穿就走路、不要穿反左右脚、不要出现第三只鞋、不要给拖鞋加鞋带或鞋舌、不要让鞋比脚大一圈',
   },
   lowerleg: {
     key: 'lowerleg', label: '小腿', zone: '膝盖到脚踝',
@@ -60,6 +73,9 @@ const PARTS = {
     wear: '一只手把耳垂稍微拉开，另一只手把耳饰从耳洞穿过去，再把扣件合上或拧紧',
     closeup: '侧脸特写，镜头对准耳垂与耳骨，拍耳饰晃动时的光点与耳垂的自然形变',
     seat: '耳饰挂在耳洞位置，垂坠款自然下垂、不贴着脸颊',
+    // 第 55 条：用户实测耳钉/耳环成片被放大成耳垂上挂大盘子。真人比例写死在穿戴层，
+    // 三处生成入口（本地提示词 / 首条请求 / 豆包任务书）都读这一个字段。
+    scale: '耳钉直径约等于耳垂宽，耳环垂坠不超过耳垂到下颌；按真人比例，不要夸张大耳饰',
     frame: '只拍侧脸到肩颈，不露正脸特写眼睛',
     ban: '不要挂在耳骨外面、不要出现两个耳洞位置错乱、不要让耳饰穿过脸颊',
   },
@@ -108,9 +124,12 @@ const PARTS = {
 // 部位判定：先看形态有没有标注，再按商品名兜底。
 // 顺序要紧：「手镯」要先于「腕」、「袜」先于「衣」。
 const GUESS = [
-  { re: /鞋垫|鞋拔|鞋撑|鞋带|鞋油|鞋盒/i, part: null },   // 这些不是穿在身上，别硬套
+  // 第 62 条：名字里带「帽 / 衣 / 鞋」但根本不是穿在身上的，先一刀切掉。
+  // 之前「螺帽」被判成戴在头上、「衣架 / 衣钩 / 裤架」被判成穿在身上，
+  // 提示词就写出「把衣架穿到身上」这种句子。
+  { re: /衣架|衣钩|衣夹|衣管托|裤架|裤夹|裙架|裤挂|衣帽架|晾衣架|雨衣架|鞋架|鞋柜|鞋垫|鞋拔|鞋撑|鞋带|鞋油|鞋盒|鞋塞|鞋擦|鞋套机|螺帽|螺母|螺栓|帽檐|管帽|帽夹/i, part: null },
   { re: /袜|腿套|护腿|绑腿|静脉曲张/i, part: 'lowerleg' },
-  { re: /鞋|靴|拖鞋|凉鞋|洞洞鞋|雨鞋|板鞋|跑鞋|帆布鞋|人字拖|一字拖|穆勒鞋|懒人鞋|一脚蹬/i, part: 'foot' },
+  { re: /鞋|靴|拖(?!把|布|车|架|钩|箱|斗|地|线)|凉鞋|洞洞鞋|雨鞋|板鞋|跑鞋|帆布鞋|人字拖|一字拖|穆勒鞋|懒人鞋|一脚蹬/i, part: 'foot' },
   { re: /面具|脸谱|面罩|口罩|眼罩|鼻贴|鼻夹/i, part: 'face' },
   { re: /帽|发箍|头箍|头盔|假发|头饰|犄角|鹿角|耳罩|发带|头巾/i, part: 'head' },
   { re: /眼镜|墨镜|镜框|美瞳|隐形眼镜/i, part: 'eyes' },
@@ -128,10 +147,16 @@ const GUESS = [
  * @returns {null|object} PARTS 里的一项
  */
 function wearOf(p = {}) {
+  // 拖鞋类先判：它们穿在脚上但没有鞋带/鞋舌，文案要另走一套（第 61 条）。
+  // 判据统一来自 footwear.js，不在各处另写正则。
+  const slipperText = String(p.name || '') + ' ' + String(p.formLabel || '');
+  if (FW.isSlipper(slipperText)) return PARTS.footOpen;
   const hint = String(p.wear || '').trim();
   if (hint && PARTS[hint]) return PARTS[hint];
   const s = String(p.name || '') + ' ' + String(p.form || '') + ' ' + String(p.formLabel || '');
   if (!s.trim()) return null;
+  // 名字里带鞋/拖但不是穿的（鞋柜、鞋垫、拖鞋收纳架…）—— 先排掉，别再判成脚部
+  if (FW.NOT_SLIPPER.test(s)) return null;
   for (const g of GUESS) {
     if (!g.re.test(s)) continue;
     return g.part ? PARTS[g.part] : null;
@@ -152,6 +177,7 @@ function guideLines(part, ctx = {}) {
     `· 谁穿在哪：${cast}，${goods}要真的穿在${part.label}（${part.zone}）上，不是拿在手里展示。`,
     `· 怎么穿上去：${part.wear}——这个动作至少给一个完整镜头，看得清「对上位置」的那一下。`,
     `· 位置要对：${part.seat}。`,
+    ...(part.scale ? [`· 尺寸比例：${part.scale}。`] : []),
     `· 怎么拍这个部位：${part.closeup}；${part.frame}。`,
     `· 这里不能错：${part.ban}。`,
   ];
@@ -168,4 +194,101 @@ function shotHint(part, i) {
   return rots[i % rots.length];
 }
 
-module.exports = { PARTS, wearOf, guideLines, shotHint };
+// ------------------------------------------------------------
+// 形态模板的「穿戴适配」（第 61 条）
+//
+// 为什么需要：
+//   形态模板（ootd 穿搭型录等）是按「衣服」写的——「从衣架上抽出」「跟着衣服
+//   甩到身上」「衣摆随步伐摆动」「整个造型」。可商品不一定是衣服：
+//   凉拖 / 耳钉 / 眼镜走同一条形态时，就会出「从衣架上抽出凉拖」
+//   「衣摆随步伐摆动」这种一眼假的句子。
+//
+// 做法：不改形态选择（用户要求形态自由），只把模板里的服装专用措辞，
+//       按穿戴部位换成对应的动作。正文措辞全部口语，不新增抽象词。
+// ------------------------------------------------------------
+const STYLE = {
+  foot: {
+    pick: '从鞋柜或门口地垫上拿起', onto: '脚上', verb: '穿到脚上', direct: '直接穿好，站起来',
+    motion: '裤脚随步伐轻轻拂过鞋面', look: '这一身搭配', frame: '脚部', room: '玄关换鞋凳旁',
+    detail: '鞋面纹理、走线、鞋底纹路',
+    shape: '形变、弹性、鞋型', sway: '鞋底与地面的接触'
+  },
+  lowerleg: {
+    pick: '从抽屉里拿出', onto: '小腿上', verb: '套到小腿上', direct: '直接套好，拉平褶皱',
+    motion: '袜口随步伐轻轻起伏', look: '这一身搭配', frame: '小腿', room: '卧室床边',
+    detail: '袜口弹力、织纹、罗纹收口',
+    shape: '弹力、贴合度、长度', sway: '袜口与小腿的贴合'
+  },
+  head: {
+    pick: '从衣帽钩上拿起', onto: '头上', verb: '戴到头上', direct: '直接戴好，抬一下头',
+    motion: '帽檐随走动轻轻晃动', look: '这一身搭配', frame: '头部', room: '玄关镜前',
+    detail: '面料纹理、帽檐弧度、缝线',
+    shape: '弧度、支撑、头型贴合', sway: '帽檐的轻微晃动'
+  },
+  face: {
+    pick: '从包装里取出', onto: '脸上', verb: '戴到脸上', direct: '直接戴好，对着镜子调位置',
+    motion: '边缘随动作轻晃', look: '这一身搭配', frame: '面部', room: '梳妆台镜前',
+    detail: '材质纹理、边缘包边、系带',
+    shape: '贴合、包覆、边缘位置', sway: '边缘与脸部的贴合'
+  },
+  eyes: {
+    pick: '从眼镜盒里取出', onto: '眼睛上', verb: '戴到眼睛上', direct: '直接戴好，推一下镜腿',
+    motion: '镜片随转头反一下光', look: '这一身搭配', frame: '面部', room: '玄关镜前',
+    detail: '镜片反光、镜框纹路、鼻托',
+    shape: '框型、鼻托位置、镜腿贴合', sway: '镜片反光的变化'
+  },
+  ears: {
+    pick: '从首饰盒里取出', onto: '耳朵上', verb: '戴到耳朵上', direct: '直接戴好，侧头看一下',
+    motion: '耳饰随转头轻轻晃动', look: '这一身搭配', frame: '头部侧面', room: '梳妆台镜前',
+    detail: '金属光泽、镶口、扣合结构',
+    shape: '大小比例、垂坠长度、与耳垂的关系', sway: '耳饰随转头的晃动'
+  },
+  neck: {
+    pick: '从首饰盒里取出', onto: '脖子上', verb: '戴到脖子上', direct: '直接戴好，扣上扣头',
+    motion: '吊坠随走动轻轻摆动', look: '这一身搭配', frame: '颈部', room: '梳妆台镜前',
+    detail: '链条光泽、吊坠工艺、扣头',
+    shape: '链长、垂坠位置、与锁骨的关系', sway: '吊坠的摆动'
+  },
+  hand: {
+    pick: '从首饰盒里取出', onto: '手上', verb: '戴到手上', direct: '直接戴好，活动一下手指',
+    motion: '手指动作时光泽流动', look: '这一身搭配', frame: '手部', room: '梳妆台前',
+    detail: '表面光泽、镶口、圈口内壁',
+    shape: '圈口大小、与手指的贴合', sway: '手上的光泽变化'
+  },
+  wrist: {
+    pick: '从表盒里取出', onto: '手腕上', verb: '戴到手腕上', direct: '直接戴好，扣上表扣',
+    motion: '表盘随抬手露出来', look: '这一身搭配', frame: '手腕', room: '梳妆台前',
+    detail: '表盘质感、表带纹路、扣合',
+    shape: '表盘直径、表带长度、腕围贴合', sway: '抬手时表盘的转动'
+  },
+  waist: {
+    pick: '从抽屉里拿出', onto: '腰上', verb: '系到腰上', direct: '直接系好，收紧一格',
+    motion: '腰带随走动贴合腰线', look: '这一身搭配', frame: '腰部', room: '玄关出门前',
+    detail: '皮质纹理、扣头金属、走线',
+    shape: '腰带长度、扣眼位置、腰线贴合', sway: '腰带与腰线的贴合'
+  }
+};
+
+/**
+ * 把形态模板里的「服装专用」措辞按穿戴部位改写。
+ * 不是穿戴在身上的（body / 无部位）原样返回，一字不改。
+ * @param {string} text 已经填过 {goods} 等占位符的句子
+ * @param {string} partKey PARTS 里的 key（foot / ears / head …）
+ */
+function styleText(text, partKey) {
+  const s = STYLE[partKey];
+  if (!s) return String(text || '');
+  return String(text || '')
+    .replace(/从衣架上抽出/g, s.pick)
+    .replace(/镜头跟着衣服甩到身上/g, `镜头跟着动作落到${s.onto}`)
+    .replace(/直接上身/g, s.direct || `直接${s.verb}`)
+    .replace(/从头到脚一次摇镜/g, `一次摇镜从${s.onto}带到全身`)
+    .replace(/在动作里的垂坠、弹性、版型/g, `在动作里的${s.shape}`)
+    .replace(/衣帽间\/卧室/g, s.room || '卧室')
+    .replace(/衣摆随步伐摆动/g, s.motion)
+    .replace(/整套造型/g, s.look)
+    .replace(/定格在半身/g, `定格在${s.frame}`)
+    .replace(/（面料纹理、走线、五金、鞋底）/g, `（${s.detail}）`);
+}
+
+module.exports = { PARTS, wearOf, guideLines, shotHint, styleText };

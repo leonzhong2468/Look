@@ -1349,14 +1349,40 @@ class Pipeline {
         });
       } catch (e) { return null; }
     })();
+    // 第 60 条配套：首条硬上限 1250 字（第 52 条）。超了按「最不影响出片」的顺序砍：
+    // ① 现实逻辑只留核心（去掉「跟上面的场景、拍法自然配合就行」的协同尾巴）；
+    // ② 砍「使用顺序」——现实逻辑已说了怎么用，分镜里也有动作，重复度最高。
+    // 分镜和约束区绝不砍：它们决定出片有没有镜头、会不会穿帮。
+    const capRequest = (arr, b) => {
+      const CAP = 1250;
+      let out = arr.join('\n');
+      if (out.length <= CAP) return out;
+      if (b && b.reality) {
+        const i = arr.indexOf(b.reality);
+        if (i >= 0) {
+          const shorter = String(b.reality).replace(/。跟上面的场景、拍法自然配合就行。$/, '。');
+          if (shorter !== b.reality) { arr[i] = shorter; out = arr.join('\n'); }
+        }
+      }
+      if (out.length > CAP && b && b.steps) {
+        const i = arr.indexOf(b.steps);
+        if (i >= 0) { arr.splice(i, 1); out = arr.join('\n'); }
+      }
+      return out;
+    };
     const L = [];
     L.push(`请生成一个 ${dur} 秒 ${ratio} 竖屏的「${name}」带货 ai 视频，画面参考我上传的图。`);
     L.push('');
     if (brief) {
       if (brief.shoot) L.push(brief.shoot);
       if (brief.goods) L.push(brief.goods);
-      const sc = [brief.scene, brief.steps].filter(Boolean).join('');
-      if (sc) L.push(sc);
+      if (brief.scene) L.push(brief.scene);
+      // steps 单独一段：首条超 1250 时要能单独定位并砍掉（见 capRequest）
+      if (brief.steps) L.push(brief.steps);
+      // 第 60 条：现实逻辑短句（穿袜→穿鞋→出门这类生活常识），和上面的场景、
+      // 下面的分镜自然配合；不覆盖形态场景、不禁止地点、不要求换形态。
+      // 只在专属规则命中时出现，完整协同版在写盘提示词和 AI 任务书里。
+      if (brief.reality) L.push(brief.reality);
       // 穿戴类（鞋 / 袜 / 面具 / 手套 / 帽子 / 眼镜 / 首饰 / 围裙）：「穿上之后」才是卖点
       if (brief.wear) L.push(brief.wear);
       // 音频不在这一段发：下面的约束区（「声音只要音效/只要背景音乐」）统一说一次就够了，
@@ -1407,7 +1433,7 @@ class Pipeline {
         ? '画面里不要出现任何字幕和文字。'
         : '画面文字只保留极少量要点花字，不要逐句字幕。');
       L.push('最后一个镜头定格收尾，停在产品上，不要淡出。');
-      return L.join('\n');
+      return capRequest(L, brief);
     }
     // 兜底：没有可用分镜（跳过提示词环节 / 脚本没写镜头行）→ 通用 8 条
     if (brief && brief.pace) L.push(brief.pace);
@@ -1433,7 +1459,7 @@ class Pipeline {
       ? '7. 画面里不要出现任何字幕、花字和文字。'
       : '7. 画面文字只保留极少量要点花字，不要逐句字幕。');
     L.push('8. 最后一个镜头定格收尾，停在产品上，不要淡出。');
-    return L.join('\n');
+    return capRequest(L, brief);
   }
 
   async generateVideo(t, drv, acc, imagePaths, dir, shotDir, fail) {

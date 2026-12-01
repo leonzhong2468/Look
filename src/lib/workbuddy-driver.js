@@ -4,7 +4,7 @@
 //  只覆写站点专属的几步：登录判定、新建任务、账号信息、下载入口。
 //  对外方法名与 driver.js / generic-agent.js 完全一致。
 //
-//  页面/广告/网络坑（来自电商视觉流水线的血泪教训）：
+//  页面/广告/网络坑（历史踩坑留下的规矩）：
 //   - 导航只等 domcontentloaded，超时不抛，判据永远是"输入框真的出现"
 //   - reload() 返回 undefined，绝不能 .catch()
 //   - openNewChat / waitComposer / enterText 三处都清广告弹窗（只点遮罩层）

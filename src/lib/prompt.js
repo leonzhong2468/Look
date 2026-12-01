@@ -13,6 +13,8 @@ const VIRAL = require('./viral');
 // 穿戴引导层：鞋 / 袜 / 面具 / 手套 / 眼镜 / 首饰 / 围裙 这类商品要拍到
 // 「穿在对应部位上」的过程，见 lib/wear.js（第 50 条）
 const WEAR = require('./wear');
+// 现实生活逻辑常识库（第 60 条）：不参与形态打分，只在提示词层与形态场景协同
+const SCENE = require('./scene');
 
 // ---------- 用户原文消毒 ----------
 // 两件事，缺一件都会让提示词脏掉：
@@ -471,7 +473,11 @@ function buildPlan(input, V) {
     try { return WEAR.wearOf({ name: p.name, cat: p.cat, form: p.form, formLabel: p.formLabel, wear: p.wear }); }
     catch (e) { return null; }
   })();
-  return { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, refined, wear };
+  // 第 60 条：现实生活逻辑（全品类通用，不参与形态打分，只在提示词层与形态协同）
+  const sceneInfo = (() => {
+    try { return SCENE.sceneOf(input, p); } catch (e) { return null; }
+  })();
+  return { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, refined, wear, sceneInfo };
 }
 
 /**
@@ -548,12 +554,16 @@ function buildVideoBrief(input = {}) {
   input = sanitizeInput(input);
   const duration = Number(input.duration) || 15;
   const V = pickVariant(input.variant);
-  const { p, sceneFull, person, dress, steps, wear } = buildPlan(input, V);
+  const { p, sceneFull, person, dress, steps, wear, sceneInfo } = buildPlan(input, V);
   const AUDIO = audioOf(input);
   const look = decideLook(input, p);
   const f = look.format || {};
   const sceneIn = String(input.scene || '').trim();
-  const scene = sceneIn || sceneFull || '';
+  // 第 61 条：穿戴类首条的「场景」用现实位置，而不是品类预设的泛场景。
+  // 以前凉拖/棉拖都按 apparel 预设发「真实户外路面 + 室内玄关」，棉拖就被穿到街上。
+  // 只在 where 是「地点」时替换（首饰的 where 是「耳垂 / 颈部」，那是部位不是场景）。
+  const placeOnly = (sceneInfo && sceneInfo.where && !/身上|部位/.test(sceneInfo.where)) ? sceneInfo.where : '';
+  const scene = sceneIn || (wear && placeOnly ? placeOnly : (sceneFull || ''));
   let purpose = '';
   try { purpose = p.purpose || FMT.purposeOf(input, p) || ''; } catch (e) { purpose = ''; }
   purpose = String(purpose).replace(/[。；;，,、\s]+$/, '');
@@ -588,11 +598,14 @@ function buildVideoBrief(input = {}) {
     // 穿戴：鞋 / 袜 / 面具 / 手套 / 帽子 / 眼镜 / 首饰 / 围裙 必须拍到「穿上之后」
     // 「至少两个镜头压到该部位」已由首条约束区统一强调，这里不重复（省 30 字）
     wear: wear
-      ? `穿戴：这件东西要真的穿在${wear.label}（${wear.zone}）上——${wear.wear}；穿上后${wear.seat}。${wear.frame}。`
+      ? `穿戴：这件东西要真的穿在${wear.label}（${wear.zone}）上——${wear.wear}；穿上后${wear.seat}。${wear.scale ? `${wear.scale}。` : ''}${wear.frame}。`
       : '',
     // 音频：只要音效 / 只要背景音乐（界面勾选项）
     // 注意：首条里由 buildVideoRequest 的约束区统一发这一段，这里只给另外两处（写盘脚本 / 豆包任务书）用
     audio: AUDIO.line ? `${AUDIO.line}。` : '',
+    // 第 60 条：现实逻辑短句（只在专属规则命中时出现，控制首条 ≤1250 字）；
+    // 完整协同版在写盘提示词 / AI 任务书里。措辞是「自然配合」，不是「只在哪拍」。
+    reality: SCENE.shortReality(sceneInfo),
     // 镜头数必须和本地模板同一套：15s→8 镜、10s→6 镜、5s→4 镜
     pace: (() => { const n = duration >= 12 ? 8 : (duration >= 8 ? 6 : 4); return `节奏：全片 ${duration} 秒，拆成 ${n} 个镜头，每镜约 ${(duration / n).toFixed(1)} 秒。`; })()
   };
@@ -618,7 +631,7 @@ function buildPrompt(input = {}) {
   // 音频勾选：只要音效 / 只要背景音乐（第 51 条）。勾了就不写人声，也不写环境人声。
   const AUD = audioOf(input);
   const audioMode = AUD.mode;
-  const { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, wear } = buildPlan(input, V);
+  const { p, preset, sceneFull, light, size, pose, detail, hand, use, end, steps, usage, person, dress, wear, sceneInfo } = buildPlan(input, V);
 
   const goods = p.core || p.name || '商品';
   const sellsLines = (p.sells || []).map(s => s.v);
@@ -639,7 +652,9 @@ function buildPrompt(input = {}) {
     detail, hand, use, end, scene: sceneIn || sceneFull, light,
     cast: person ? `${person.age}，穿${dress}` : '真实日常穿着的主角',
     size, prop: p.prop || preset.prop || '',
-    endbit: (() => { try { return FMT.endbitOf(p.cat); } catch (e) { return '光影移动'; } })()
+    endbit: (() => { try { return FMT.endbitOf(p.cat); } catch (e) { return '光影移动'; } })(),
+    // 第 61 条：模板按衣服写，这里把穿戴部位传下去，让 fill() 换掉「衣架/衣摆/上身」这类措辞
+    wearPart: wear && wear.key
   };
   const tidyCn = (s) => String(s || '')
     .replace(/([\u4e00-\u9fa5])\s+([\u4e00-\u9fa5])/g, '$1$2')
@@ -691,7 +706,9 @@ function buildPrompt(input = {}) {
   reqLines.push(`· 商品：${p.name}（画面里必须一眼看出是这一件，不能按名字里的修饰词乱猜）`);
   if (audFinal) reqLines.push(`· 目标人群：${audFinal}。人物的年龄、气质、服装、所处环境都要贴合这群人。`);
   if (sceneIn) reqLines.push(`· 指定场景：${sceneIn}。全片就在这个场景（或它的内外两个机位）里，不额外加无关地点。`);
-  else reqLines.push(`· 场景：${sceneFull}（未指定时按商品类型自动匹配，并补足真实生活痕迹）`);
+  else reqLines.push(`· 场景：${sceneFull}（未指定时按商品类型自动匹配，并补足真实生活痕迹；这件东西现实里常出现在${sceneInfo && sceneInfo.where ? sceneInfo.where : '它真实会被使用的地方'}，可以一起融进这个场景）`);
+  // 第 60 条：现实逻辑与形态场景协同 —— 一起满足、不是覆盖、不是换掉场景。
+  if (sceneInfo && sceneInfo.logic) reqLines.push(SCENE.realityLine(sceneInfo));
   reqLines.push(`· 时长与节奏：${duration} 秒，拆成 ${flow.length} 个镜头，每镜约 ${perShot} 秒；开场要有抓人的爆点，先抛效果、先演冲突、还是先给氛围由形态决定；人物什么时候入画跟着叙事走。`);
   if (selling) reqLines.push(`· 必须让人看到的卖点：${selling}。每一条都要落到具体动作、场景或材质细节上，不能靠文字表达。`);
   const keepClean = keepText.replace(/[「」“”"']/g, '').trim();
@@ -750,6 +767,8 @@ function buildPrompt(input = {}) {
   lines.push('');
 
   lines.push(`【时间轴分镜】${flow.length} 个镜头、每镜约 ${perShot} 秒，硬切衔接；全片不许出现「静止摆拍的空镜」，也不许变成产品目录式的逐个展示`);
+  // 第 60 条：分镜地点按形态走（灵活），只提醒别把现实逻辑拍丢；不再说「以…为准」。
+  if (sceneInfo && sceneInfo.short) lines.push(`下面每一镜都带着上面的现实逻辑：${sceneInfo.short}；镜头地点按形态走，把动作和状态拍对就行。`);
   for (let i = 0; i < flow.length; i++) {
     const f = flow[i];
     const cam = cams[f.camIdx] || cams[cams.length - 1];
@@ -886,7 +905,7 @@ function buildScript(input = {}) {
   const V = pickVariant(input.variant);
   const duration = Number(input.duration) || 15;
   const ratio = input.ratio || '9:16';
-  const { p, sceneFull, light, size, detail, hand, use, end, pose, steps, person, dress, wear, trouble } = buildPlan(input, V);
+  const { p, sceneFull, light, size, detail, hand, use, end, pose, steps, person, dress, wear, trouble, sceneInfo } = buildPlan(input, V);
   const goods = p.core || p.name;
   const look = decideLook(input, p);
   const format = look.format;
@@ -904,6 +923,8 @@ function buildScript(input = {}) {
     size, prop: p.prop || '',
     // 收尾细节按品类取（睡袋不能收在「滚轮指示灯」上）
     endbit: (() => { try { return FMT.endbitOf(p.cat); } catch (e) { return '光影移动'; } })(),
+    // 第 61 条：模板按衣服写，穿戴类要换掉「衣架 / 衣摆 / 上身」这类措辞
+    wearPart: wear && wear.key,
     ...trouble
   };
   // 脚本必须和提示词用同一套节拍：15s→8 镜、10s→6 镜、5s→4 镜
@@ -930,11 +951,13 @@ function buildScript(input = {}) {
   const ambS = input.noAmbient === true ? '无人声' : '保留听不清内容的背景人声';
   const AUDS = audioOf(input);
   out.push(`字幕：${noTextS ? '不出现字幕/文字' : '允许简洁字幕'}　｜　台词：${AUDS.mode ? (AUDS.mode === 'sfx' ? '只要音效（无人声、无音乐）' : '只要背景音乐（无人声）') : (voiceS ? '允许口语短句' : `无清晰台词（${ambS}）`)}`);
-  if (wear) out.push(`穿戴部位：${wear.label}（${wear.zone}）——${wear.wear}；${wear.frame}`);
+  if (wear) out.push(`穿戴部位：${wear.label}（${wear.zone}）——${wear.wear}；${wear.frame}${wear.scale ? `；尺寸比例：${wear.scale}` : ''}`);
   out.push(`为什么这样拍：${FMT.whyOf(format, ctx)}`);
   out.push(`真实尺寸：${size}`);
   if (steps.length) out.push(`动作逻辑：${steps.join(' → ')}`);
   if (sceneIn) out.push(`指定场景：${sceneIn}`);
+  // 第 60 条：写盘脚本里给完整协同版现实逻辑（和形态世界一起满足，不是禁令）
+  if (sceneInfo && sceneInfo.logic) out.push(`现实逻辑：${SCENE.realityFull(sceneInfo, { world: format.world || '' })}`);
   if (String(input.audience || '').trim()) out.push(`目标人群：${String(input.audience).trim()}`);
   if (selling) out.push(`卖点：${selling}`);
   if (String(input.logoText || '').trim()) out.push(`必须保留的本体文字：${String(input.logoText).trim()}`);
@@ -967,7 +990,7 @@ function buildClips(input = {}) {
   input = sanitizeInput(input);
   const V = pickVariant(input.variant);
   const ratio = input.ratio || '9:16';
-  const { p, preset, sceneFull, light, size, detail, hand, use, end, person, dress, trouble } = buildPlan(input, V);
+  const { p, preset, sceneFull, light, size, detail, hand, use, end, person, dress, trouble, sceneInfo, wear } = buildPlan(input, V);
   const look = decideLook(input, p);
   const format = look.format;
   const cams = FMT.cameraOf(format);
@@ -982,6 +1005,8 @@ function buildClips(input = {}) {
     cast: person ? `${person.age}，穿${dress}` : '真实日常穿着的主角',
     size, prop: p.prop || preset.prop || '',
     endbit: (() => { try { return FMT.endbitOf(p.cat); } catch (e) { return '光影移动'; } })(),
+    // 第 61 条：模板按衣服写，穿戴类要换掉「衣架 / 衣摆 / 上身」这类措辞
+    wearPart: wear && wear.key,
     ...trouble
   };
   const lock = `【一致性锁】商品必须与 @图片1 的形态、比例、颜色、Logo、材质、包装文字、配件数量 100% 严格一致，不得变形改款换色。`;
@@ -997,7 +1022,7 @@ function buildClips(input = {}) {
       text: [
         `形态：${format.name}（第 ${i + 1}/${format.acts.length} 段，与整条片子同世界观）。`,
         `商品：${p.name}（${p.catLabel} · ${p.formLabel}，@图片1 为一致性参考）。`,
-        `场景：${ctx.scene}。光线：${light}。`,
+        `场景：${ctx.scene}。${SCENE.realityHint(sceneInfo) ? SCENE.realityHint(sceneInfo) + '；' : ''}光线：${light}。`,
         `构图：${ratio} 竖屏，${cam.shot}，${cam.move}。`,
         `动作：${FMT.fill(tpl, ctx).replace(/[。；;\s]+$/, '')}。${who}`,
         `真实尺寸：${size}。`,
@@ -1157,8 +1182,15 @@ function buildDoubaoBrief(input = {}) {
     lines.push(`· 谁穿在哪：真人模特，商品要真的穿在${w.label}（${w.zone}）上，不是拿在手里展示。`);
     lines.push(`· 怎么穿：${w.wear}——这个「对上位置」的动作至少给一个完整镜头。`);
     lines.push(`· 位置要对：${w.seat}。`);
+    // 第 55 条：耳钉 / 耳环这类小件必须给真人比例，否则出片会做成夸张大耳饰
+    if (w.scale) lines.push(`· 尺寸比例：${w.scale}。`);
     lines.push(`· 怎么拍这个部位：${w.closeup}；${w.frame}。`);
     lines.push(`· 不能错：${w.ban}。`);
+    lines.push('');
+  }
+  // 第 60 条：现实逻辑与形态场景协同 —— 不设「最高优先级」、不要求换场景、不禁止地点。
+  if (plan && plan.sceneInfo && plan.sceneInfo.logic) {
+    lines.push(`【现实逻辑 · 和形态场景一起满足】${SCENE.realityFull(plan.sceneInfo, { world: (pickedFmt && pickedFmt.world) || '' })}`);
     lines.push('');
   }
   lines.push('【需求表】');
