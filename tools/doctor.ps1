@@ -1,6 +1,6 @@
 ﻿# ============================================================
 #  Look · 环境检测与一键修复
-#  作者：Leon
+#  作者：Leon   交流微信：leon2468tutu
 #  用法：
 #    doctor.ps1            交互菜单（检测 + 修复）
 #    doctor.ps1 -Check     只检测
@@ -54,6 +54,19 @@ function Test-System {
 
   $is64 = [Environment]::Is64BitOperatingSystem
   if ($is64) { OK '64 位系统' } else { BAD '32 位系统不支持' '本程序只有 x64 版本' }
+
+  # 血泪坑：这两个变量存在时，exe 会被 Chromium 当成纯 Node 解释器 ——
+  # 不建窗口、不写一行日志，双击就是「一闪而过 / 没反应」。
+  foreach ($n in @('ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS')) {
+    $scopes = @()
+    foreach ($sc in @('Process', 'User', 'Machine')) {
+      $val = [Environment]::GetEnvironmentVariable($n, $sc)
+      if ($val) { $scopes += "$sc=$val" }
+    }
+    if ($scopes.Count -gt 0) {
+      WARN "环境变量 $n 已被设置" ("$($scopes -join '; ') —— 直接双击 exe 可能一闪而过；请用「启动（备用）.bat」启动（会先清掉这两个变量）")
+    }
+  }
 
   try {
     $free = [math]::Round((Get-PSDrive -Name ($ROOT.Substring(0,1)) -ErrorAction Stop).Free / 1GB, 1)
