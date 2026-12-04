@@ -130,7 +130,11 @@ function firstDiff(a, b, trail) {
   return a === b ? null : `${trail}: ${JSON.stringify(a)} → ${JSON.stringify(b)}`;
 }
 
-const mode = process.argv[2] || 'check';
+// 模块边界（2026-12-04 修）：本文件被 golden-classify.js / test-first-request.js require。
+// 以前顶层无条件跑 check 并 process.exit(1)，导致调用方一 require 就跟着退出。
+// 只有作为主程序执行时才跑 capture/check；被 require 时只导出工具函数。
+const mode = require.main === module ? (process.argv[2] || 'check') : null;
+if (mode) {
 const now = record();
 const keys = Object.keys(now);
 
@@ -161,3 +165,6 @@ if (mode === 'capture') {
   console.error('用法: node _t/golden.js capture | check');
   process.exit(1);
 }
+}
+
+module.exports = { record, NAMES, PARAMS, firstDiff, FILE };
