@@ -9,6 +9,21 @@ const promptLib = require('./prompt');
 const fitLib = require('./fit');
 const briefLib = require('./brief');
 const VG = require('./verifygate');
+// 第 67 条：三层质检 + 识别分级 + 判例回流（全部旁路，不改既有输出）
+const REC = require('./recognition');
+const RC = require('./reality-check');
+const JUDGE = require('./judge');
+const CASE = require('./case-log');
+const QC = require('./quality-config');
+// 第 70/71/72/73 条：贴纸只认图案本体、面具纪律、产品图结构化 JSON 试点
+const STK = require('./sticker');
+const MASK = require('./mask');
+const IMGJSON = require('./image-json');
+const MATTE = require('./sticker-matte');
+// 第 69 条：额度四级状态（充足/偏低/未知/耗尽）+ 有效期内才跳过
+const QCFG = require('./quota-config');
+const QEST = require('./quota-estimate');
+const QSTATUS = require('./quota-status');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -84,12 +99,21 @@ class Pipeline {
   }
 
   // ---------- 账号轮转 ----------
-  // 账号今天是否还有视频额度（额度用完的会被记在 accounts.json 的 quotaDate 上）
+  // 第 69 条：四级状态只跳过「有效期内耗尽」的号；偏低/未知照派（乐观派单），
+  // 派出去撞到额度拒绝再回填 + 转号，绝不因为「没查过」拒派。
   quotaOk(a) {
-    if (!a) return false;
-    const d = new Date();
-    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return a.quotaDate !== today;
+    return QSTATUS.usable(a, Date.now());
+  }
+
+  /** 四级状态：ext 已经把状态算在账号对象上时直接用，否则本地兜底计算 */
+  quotaLevelOf(a) {
+    if (a && a.quotaLevel) return a.quotaLevel;
+    try { return QSTATUS.statusOf({ account: a, now: Date.now() }).level; } catch (e) { return QCFG.LEVELS.UNKNOWN; }
+  }
+
+  quotaRankOf(a) {
+    const lv = this.quotaLevelOf(a);
+    return Object.prototype.hasOwnProperty.call(QCFG.DISPATCH_RANK, lv) ? QCFG.DISPATCH_RANK[lv] : 2;
   }
 
   // ---------- 图像验证「挂起」名单 ----------
@@ -258,16 +282,29 @@ class Pipeline {
     for (const r of this.runs.values()) if (r.accId) busy.add(r.accId);
     const free = all.filter(a => !busy.has(a.id));
     if (!free.length) return null;
-    // 1) 优先沿用这个任务上次的号（对比验收方便）：空闲且今天还有额度
-    const prev = t.accountId ? free.find(a => a.id === t.accountId) : null;
-    if (prev && this.quotaOk(prev) && !t.forceSwitchAccount) return prev;
-    // 2) 空闲 + 今天还有额度的号里轮转挑一个；空闲的号额度也都用完 → 继续排队等恢复
-    const usable = free.filter(a => this.quotaOk(a));
-    if (!usable.length) return null;
+    // 第 69 条：按额度等级排——充足 → 偏低 → 未知；有效期内「耗尽」根本不进候选。
+    const usableList = free.filter(a => this.quotaOk(a));
+    if (!usableList.length) return null;
+    const statusById = {};
+    for (const a of usableList) statusById[a.id] = { level: this.quotaLevelOf(a) };
+    const sorted = QSTATUS.sortForDispatch(usableList, { now: Date.now(), statusById });
+    // 1) 优先沿用这个任务上次的号（对比验收方便），但只有它还在最优档时才算数
+    const prev = t.accountId ? sorted.find(a => a.id === t.accountId) : null;
+    if (prev && !t.forceSwitchAccount && this.quotaRankOf(prev) <= this.quotaRankOf(sorted[0])) return prev;
+    // 2) 只在同一档里轮转：不把「充足」的号闲着去派「未知」的号
+    const topRank = this.quotaRankOf(sorted[0]);
+    const sameTier = sorted.filter(a => this.quotaRankOf(a) === topRank);
     let idx = Number(this.host.getRotation() || 0);
-    idx = (idx + 1) % usable.length;
+    idx = (idx + 1) % sameTier.length;
     this.host.setRotation(idx);
-    return usable[idx];
+    const chosen = sameTier[idx];
+    const lv = this.quotaLevelOf(chosen);
+    if (lv !== QCFG.LEVELS.SUFFICIENT) {
+      try {
+        this.host.log(`[额度] 派给「${chosen.label || chosen.id}」：${QCFG.levelLabel(lv)}（乐观派单）`);
+      } catch (e) {}
+    }
+    return chosen;
   }
 
   /** 运行态上报：托盘显示「正在跑什么」、任务期间阻止系统挂起（宿主没实现就跳过） */
@@ -478,6 +515,9 @@ class Pipeline {
     const drv = this.makeDriver(view, acc);
     t._drv = drv;
 
+    // 第 69 条：任务本来就要用这个号——顺手采一次额度（不额外跳页）
+    await this.collectQuotaOnTask(t, drv, acc).catch(() => {});
+
     // 验证闸门联动：driver 在等待/输入前检测到图像验证弹层时触发这里——
     // 把页面调到主窗口正面让人处理，并更新看板文案；验证通过后页面退回后台。
     drv.onVerifyBlocked = () => {
@@ -536,8 +576,12 @@ class Pipeline {
       const imgs = (t.images || []).filter(i => i.src);
       if (!imgs.length) throw new Error('任务没有图片');
       // 环节开关：本次跳过图片处理 → 原图直接当参考图（省图像额度）。
+      // 第 70 条：贴纸**强制**跳过白底图——白底化会把图案包进一张方白纸，
+      // 再叠一圈画布留白，参考图就成了白底方图，模型连着白底一起贴（白边直接来源）。
       // 仍然要确认它是真图片：旧版本可能把安装包下回来存成 _white_1.png。
-      if (t.params && t.params.doImage === false) {
+      const stkTask = STK.isSticker({ name: t.params.name, category: t.params.category });
+      const doImage = this.shouldProcessImage(t.params).do;
+      if (!doImage) {
         const badImgs = [];
         for (const img of imgs) {
           if (img.src && fs.existsSync(img.src) && this.verifyMedia(img.src, 'image')) {
@@ -547,7 +591,9 @@ class Pipeline {
         }
         if (badImgs.length) throw new Error('跳过图片处理，但这些原图不是有效图片：' + badImgs.join('、'));
         this.update(t, { images: imgs });
-        this.log(t, '已跳过图片处理：原图直接当参考图（不消耗图像额度）');
+        this.log(t, stkTask && t.params.doImage !== false
+          ? '贴纸不做白底图（白底化会把图案包成一张方白纸，再叠一圈画布留白），直接用原图当参考，画面里只认图案本体'
+          : '已跳过图片处理：原图直接当参考图（不消耗图像额度）');
       }
       // 复用前必须校验文件真的是图片：旧版本可能把安装包下回来存成了 _white_1.png，
       // 直接复用会让视频步骤拿一个 exe 去上传，白等一轮。
@@ -590,6 +636,8 @@ class Pipeline {
         extra: t.params.extra, variant,
         // 形态与字幕/台词开关：跟着任务参数走，重抽也保持一致
         formatKey: t.params.formatKey || '',
+        // 第 73 条：场合判定（空 = 自动；界面可强制指定）
+        occasion: t.params.occasion || '',
         noText: t.params.noText !== false,
         noVoice: t.params.noVoice !== false,
         noAmbient: t.params.noAmbient === true,
@@ -645,6 +693,77 @@ class Pipeline {
         this.log(t, '提示词已附加本次修正要求');
       }
       fs.writeFileSync(promptFile, built.full, 'utf-8');
+      // 第 73 条试点：产品图结构化 JSON 随任务存档，另追加一行到试点台账
+      if (t.imageJson) {
+        try {
+          const jf = path.join(dir, `${baseName}_产品图结构化.json`);
+          fs.writeFileSync(jf, JSON.stringify(t.imageJson, null, 1), 'utf-8');
+          t.imageJsonFile = jf;
+          const row = IMGJSON.compare(t.imageJson, {
+            name: t.params.name, cat: (built.meta && built.meta.product && built.meta.product.cat) || '',
+            form: (built.meta && built.meta.product && built.meta.product.form) || '',
+            occasion: (built.meta && built.meta.product && built.meta.product.occasion && built.meta.product.occasion.key) || ''
+          });
+          if (row) {
+            const ledger = path.join(dir, '_试点_产品图结构化台账.jsonl');
+            fs.appendFileSync(ledger, JSON.stringify(row) + '\n', 'utf-8');
+            t.imageJsonLedger = ledger;
+          }
+        } catch (e) { /* 存档失败不影响出片 */ }
+      }
+      // 第 73 条：判断段随任务存档（同目录、带版本号），回流时直接读这一份
+      if (t.l4Judgment) {
+        const jf = path.join(dir, variant > 0
+          ? `${baseName}_豆包判断段_第${variant + 1}版.txt`
+          : `${baseName}_豆包判断段.txt`);
+        try { fs.writeFileSync(jf, t.l4Judgment + '\n', 'utf-8'); t.l4JudgmentFile = jf; } catch (e) { /* 存档失败不影响出片 */ }
+      }
+
+      // ===== 第 67 条：识别分级 + 第一层本地清单检查 + 第三层评委（全部旁路，不改上面的输出）=====
+      // 识别分级：逐级降级，禁止跳级硬猜；L3 看图由 runner 注入（这里只提供接口，默认不驱动页面）。
+      let recog = null;
+      try {
+        recog = await REC.classify(inParams, {
+          identifyByImage: t.params.identifyByImage,
+          images: (imgs || []).map(i => i.processed).filter(Boolean)
+        });
+        this.log(t, REC.logLine(recog));
+      } catch (e) { recog = null; this.log(t, `识别分级异常，按 L4 保守处理：${e.message || e}`); }
+      if (recog && recog.needHuman) this.log(t, '识别待人工确认：已按通用商品保守提示词出片，未硬编品类');
+      t.recognition = recog || null;
+
+      // 第一层检查：扫刚生成的脚本，确凿错误才 fail；unknown 放行（三态）。
+      let qcAudit = null;
+      try {
+        const checkText = String(built.full || '');
+        const ctx = {
+          name: t.params.name,
+          cat: (built.meta && built.meta.product && built.meta.product.cat) || (recog && recog.cat) || '',
+          confidence: recog && recog.confidence
+        };
+        qcAudit = RC.audit(checkText, ctx);
+        t.qcAudit = qcAudit;
+        this.log(t, `第一层本地清单检查：${RC.CHECKS.length} 项，fail ${qcAudit.failCount} / unknown ${qcAudit.unknownCount}（拿不准放行）`);
+        for (const f of qcAudit.results.filter(x => x.state === 'fail')) {
+          this.log(t, `  ${f.id} 命中｜${f.rule}｜镜${f.shot || '?'}｜证据：${f.evidence}`);
+        }
+      } catch (e) { this.log(t, `第一层检查异常（放行，不影响出片）：${e.message || e}`); }
+
+      // 第三层评委：高危 / L4 / 第一层 fail 修正过才触发；runner 缺省时只记日志不阻塞。
+      try {
+        const jr = await this.runJudgeReview(t, {
+          name: t.params.name,
+          cat: (built.meta && built.meta.product && built.meta.product.cat) || (recog && recog.cat) || '',
+          level: recog && recog.level, confidence: recog && recog.confidence,
+          firstLayerFixed: !!(qcAudit && qcAudit.failCount > 0),
+          firstLayer: qcAudit,
+          script: String(built.full || ''),
+          runner: t.params.judgeRunner,
+          regenerate: t.params.judgeRegenerate
+        });
+        t.judgeReview = jr;
+        if (jr.ran) this.log(t, `第三层评委已复审：${jr.decision ? jr.decision.action : 'pass'}${jr.fix ? '（修正要求已写入判例）' : ''}`);
+      } catch (e) { this.log(t, `第三层评委异常（放行）：${e.message || e}`); }
 
       if (skipPrompt) {
         // 跳过提示词时只留 promptFile：没有分镜、没有分段素材，别生成空壳文件骗自己
@@ -687,9 +806,14 @@ class Pipeline {
       } else {
         // 4) 视频生成：把全部处理图一起传给豆包当参考，让它通盘参考出片
         this.step(t, 'video', '准备视频生成参数');
-        const refImgs = imgs.map(i => i.processed)
+        const refsRaw = imgs.map(i => i.processed)
           .filter(p => p && fs.existsSync(p) && this.verifyMedia(p, 'image'));
-        if (!refImgs.length) throw new Error('没有可用的处理图，无法生成视频');
+        if (!refsRaw.length) throw new Error('没有可用的处理图，无法生成视频');
+        // 贴纸在上传前先本地去背：白底 + 虚线框 + 尺寸标注 + 边缘白雾一起清掉，输出透明背景。
+        // 不这样做，模型会把白底和纸边当成商品一起贴到车上（真机已两次否掉白底/黑底）。
+        const refImgs = STK.isSticker({ name: t.params.name, category: t.params.category })
+          ? this.matteStickerRefs(t, refsRaw, dir)
+          : refsRaw;
         const videoPath = await this.generateVideo(t, drv, acc, refImgs, dir, shotDir, fail);
 
         // 5) 待验收
@@ -712,23 +836,74 @@ class Pipeline {
   }
 
   /**
+   * 第 69 条：额度数据以「顺手捡」为主——任务本来就在这个号上跑，顺手采一次。
+   *   ① 本地估算落账（数据来自任务记录，不碰页面），偏低只预警；
+   *   ② 单号定向核对：只在「未知 + 超过 24h 没有真实读数」时做一次（30 分钟节流，用已打开的页面）；
+   *   ③ 再让任务自己读一次读数；读不到就记「本次未采集」，不记 0、不据此标耗尽。
+   */
+  async collectQuotaOnTask(t, drv, acc) {
+    // ① 估算（只进 estimates 账本）
+    let est = null;
+    try {
+      const tasks = (this.host.store && this.host.store.all) ? (this.host.store.all() || []) : [];
+      const overrides = this.host.quotaCfg ? this.host.quotaCfg() : {};
+      est = QEST.estimate({ tasks, account: acc, now: Date.now(), overrides });
+      if (est && this.host.recordEstimate) this.host.recordEstimate(acc.id, est);
+      if (est && QEST.isLow(est)) {
+        this.log(t, `本地估算：今日已成功 ${est.used}/${est.limit} 条，剩 ${est.remaining} 条`
+          + '（估算只用于排序与偏低预警，不判定耗尽）');
+      }
+    } catch (e) {}
+
+    // ② 单号定向核对（只在很久没有真实读数时，且受 30 分钟节流）
+    const lastReal = Number(acc.quotaLastRealAt || 0);
+    const unknown = this.quotaLevelOf(acc) === QCFG.LEVELS.UNKNOWN;
+    if (unknown && this.host.checkQuotaOne && (Date.now() - lastReal) > QCFG.STALE_READING_MS) {
+      this.log(t, '这个号今天还没有真实读数，先做一次单号定向核对（用已打开的页面，不额外跳页）');
+      const r = await this.host.checkQuotaOne({ id: acc.id, reason: '定向核对' }).catch(() => null);
+      if (r && r.ok && !r.throttled && Array.isArray(r.marked) && r.marked.length) {
+        await this.switchForQuota(t, acc);   // 页面明确耗尽 → 回填 + 转号
+      }
+    }
+
+    // ③ 任务自己顺手读一次（读不到 = 本次未采集）
+    try {
+      const meter = await drv.quotaMeter();
+      if (this.host.recordReading) {
+        this.host.recordReading(acc.id, meter, { source: QCFG.SOURCES.PASSIVE });
+      }
+    } catch (e) {}
+  }
+
+  /**
    * 额度用完 → 标记这个号、把任务重新排队，让下一个有额度的号接着跑。
    * 图片是复用的，不会重复消耗图片额度。
    */
   async switchForQuota(t, acc) {
-    this.host.markQuota && this.host.markQuota(acc.id, '今日视频生成额度已用完');
-    this.log(t, `账号「${acc.label}」今日视频额度已用完，已标记（明天自动恢复）`);
+    // 平台明确以额度不足拒绝 = 最可靠的耗尽证据：回填读数 + 带时间戳的耗尽标记
+    if (this.host.recordReading) {
+      try {
+        this.host.recordReading(acc.id, { remaining: 0, sample: '平台拒绝：额度不足' }, { source: QCFG.SOURCES.FAIL_SIGNAL });
+      } catch (e) {}
+    }
+    this.host.markQuota && this.host.markQuota(acc.id, '今日视频生成额度已用完', { source: QCFG.SOURCES.FAIL_SIGNAL });
+    const resetText = QCFG.resetLabel(QCFG.platformOf(acc), this.host.quotaCfg ? this.host.quotaCfg() : {});
+    this.log(t, `账号「${acc.label}」今日视频额度已用完，已标记（${resetText} 重置后自动恢复）`);
     const others = (this.host.accounts() || [])
-      .filter(a => !a.pending && a.id !== acc.id && this.quotaOk(a)
-        && a.badge !== 'workspace' && a.badge !== 'novideo');
+      .filter(a => !a.pending && a.id !== acc.id && this.quotaOk(a));
     const tries = Number(t.quotaRetry || 0);
     if (others.length && tries < 3) {
+      // 无缝转号：先挑额度等级最高的，别随便塞给一个「偏低」的号
+      const statusById = {};
+      for (const a of others) statusById[a.id] = { level: this.quotaLevelOf(a) };
+      const ranked = QSTATUS.sortForDispatch(others, { now: Date.now(), statusById });
+      const next = ranked[0];
       this.update(t, { quotaRetry: tries + 1, forceSwitchAccount: true });
-      const e = new Error(`换号重跑：${acc.label} 额度用完 → ${others[0].label}`);
+      const e = new Error(`换号重跑：${acc.label} 额度用完 → ${next.label}`);
       e.requeue = true;
       throw e;
     }
-    throw new Error(`账号「${acc.label}」今日视频生成额度已用完；其他可用账号也都用完了，明天再跑或再加一个号`);
+    throw new Error(`账号「${acc.label}」今日视频生成额度已用完；其他可用账号也都用完了，${resetText} 重置后自动恢复`);
   }
 
   /**
@@ -896,9 +1071,9 @@ class Pipeline {
       this.log(t, '输入框里仍然没看到原图，照发一次——发出去后会用「消息里有没有图」做最终校验');
     }
 
-    // 指令：写进去必须校验；前面加一句「直接执行」，避免它先反问我
-    const instr = '【直接执行】请直接编辑我发的这张图并输出一张新图片（图生图），不要询问确认，不要只给文字方案或操作步骤。\n\n'
-      + promptLib.buildImagePrompt({ logoText: t.params.logoText });
+    // 第 65 条：整条请求只有 buildImagePrompt 这一条，不再拼【直接执行】前缀。
+    // 前缀的【】标题 + 否定式「不要只给文字方案」会被豆包当成「写方案」文字任务回绝。
+    const instr = promptLib.buildImagePrompt({ logoText: t.params.logoText });
     const et = await drv.enterText(instr);
     if (!et.ok) await fail('处理指令没写进输入框：' + (et.err || '') + (et.sample ? `（输入框当前内容：${et.sample}）` : ''));
     this.log(t, `处理指令已写入（${et.len} 字）`);
@@ -910,7 +1085,7 @@ class Pipeline {
     // 发出去之后要确认「这条消息真的带了图」——这是唯一能证明图没丢的地方。
     // 只发出去文字的话豆包会答成商品咨询，再等 8 分钟也没用（11-28 17:31 真机）。
     // v22：20 秒窗口（慢机器/多任务并行时 DOM 渲染会滞后），且「读不到」不再判失败。
-    const withImg = await this.waitMineHasImage(drv, 20000, { needle: '【直接执行】', before: imgBefore });
+    const withImg = await this.waitMineHasImage(drv, 20000, { needle: '帮我把这张图直接编辑成白底商品图', before: imgBefore });
     if (withImg === 'yes') {
       if (Number(t.attachRetry || 0) > 0) this.update(t, { attachRetry: 0 });
     } else if (withImg === 'no') {
@@ -1027,16 +1202,15 @@ class Pipeline {
       const attached = await this.ensureAttachment(drv, t, imgs.map(i => i.src), '原图');
       if (!attached) this.log(t, '输入框里仍然没看到原图，照发一次（发出去后用消息里的图做最终校验）');
 
-      const instr = '【直接执行】请把我发的这 ' + n + ' 张图全部处理并输出新图片（图生图），不要询问确认，不要只给文字方案或操作步骤。\n'
-        + '【数量与对应】按上传顺序一一处理：第 1 张图对应输出第 1 张结果，第 2 张对应第 2 张……一共输出 ' + n + ' 张结果图。\n'
-        + '【重要】每张结果都是一张独立的完整图片，不要把多张结果拼成一张拼图，也不要遗漏任何一张。\n\n'
-        + '每张图的处理要求都相同：\n' + promptLib.buildImagePrompt({ logoText: t.params.logoText });
+      // 第 65 条：同单图，一条消息正面请求，不用【】标题
+      const instr = '帮我把这些图一张一张编辑成白底商品图，把编辑好的新图片都发给我：按上传顺序，第 1 张原图出第 1 张结果，第 2 张出第 2 张……一共 ' + n + ' 张；每张都是独立的完整图片，不要拼成一张，也不要漏。\n\n'
+        + '每张的处理要求都一样：\n' + promptLib.buildImagePrompt({ logoText: t.params.logoText });
       const et = await drv.enterText(instr);
       if (!et.ok) throw new Error('处理指令没写进输入框：' + (et.err || ''));
       this.log(t, `批量处理指令已写入（${et.len} 字）`);
       const sub = await drv.submit(instr);
       if (!sub.ok) throw new Error('处理指令没发出去：' + (sub.err || ''));
-      const withImg = await this.waitMineHasImage(drv, 22000, { needle: '【直接执行】', before: imgBefore });
+      const withImg = await this.waitMineHasImage(drv, 22000, { needle: '帮我把这些图一张一张编辑成白底商品图', before: imgBefore });
       if (withImg === 'yes') {
         if (Number(t.attachRetry || 0) > 0) this.update(t, { attachRetry: 0 });
       } else if (withImg === 'no') {
@@ -1096,6 +1270,88 @@ class Pipeline {
   }
 
   /**
+   * 第 67 条第三层：独立评委（只审高危 / L4 / 第一层 fail 修正过）。
+   * 评委走独立文字对话，由 runner 注入（runner(text)=>reply），不占视频额度；
+   * 没注入 runner 时只做触发判定并记日志，绝不擅自多开一次页面对话。
+   * fail 回填生成端，最多 2 轮，2 轮仍不过放行并记判例。
+   * @returns {object} {ran, verdict, decision, fix, reason}
+   */
+  async runJudgeReview(t, ctx = {}) {
+    const hit = JUDGE.shouldJudge(ctx);
+    const out = { ran: false, verdict: null, decision: null, fix: '', reason: hit.why };
+    if (!hit.yes) return out;
+    const runner = ctx.runner || (t.params && t.params.judgeRunner);
+    const regenerate = ctx.regenerate || (t.params && t.params.judgeRegenerate);
+    const userdata = this.host.store && this.host.store.file
+      ? (this.host.store.root ? path.dirname(this.host.store.root)
+        : path.join(path.dirname(path.dirname(this.host.store.file)), 'userdata'))
+      : null;
+    if (typeof runner !== 'function') {
+      this.log(t, `第三层评委：触发（${hit.why}），但未提供独立文字对话入口 → 只记录判例、不阻塞出片`);
+      CASE.append({ product: ctx.name, recognition: { level: ctx.level, category: ctx.cat },
+        errorType: '其他', checkId: '', handling: '待人工', evidence: `评委触发但未接入 runner：${hit.why}` }, userdata);
+      return out;
+    }
+    let script = String(ctx.script || '');
+    let verdict = null, decision = null, fix = '';
+    for (let round = 1; round <= QC.JUDGE_MAX_ROUNDS; round++) {
+      try {
+        const reply = await runner(JUDGE.buildRequest({ ...ctx, script }));
+        verdict = JUDGE.parseReply(reply, QC.JUDGE_MAX_ROUNDS);
+        // 第一层已经抓到的确凿错误，把镜号/原文证据补给评委判定，判例日志才不是空壳。
+        if (ctx.firstLayer && Array.isArray(ctx.firstLayer.results)) {
+          for (const item of verdict.items) {
+            const f = ctx.firstLayer.results.find(x => x.id === item.id && x.state === 'fail');
+            if (!f) continue;
+            item.shot = f.shot || null;
+            if (!item.evidence && f.evidence) item.evidence = f.evidence;
+          }
+        }
+        decision = JUDGE.decide(verdict, round);
+        this.log(t, `第三层评委第 ${round} 轮：${verdict.items.length} 项判定 / fail ${verdict.failCount} → ${decision.action}`);
+      } catch (e) {
+        this.log(t, `第三层评委第 ${round} 轮异常（放行）：${e.message || e}`);
+        break;
+      }
+      out.ran = true;
+      out.verdict = verdict;
+      out.decision = decision;
+      if (!verdict || verdict.failCount === 0) break;
+      fix = JUDGE.fixText(verdict);
+      CASE.append({ product: ctx.name, recognition: { level: ctx.level, category: ctx.cat },
+        errorType: '现实逻辑', checkId: verdict.fails.map(f => f.id).join(','),
+        shot: verdict.fails[0] && verdict.fails[0].shot || null,
+        evidence: verdict.fails.map(f => `${f.id}:${f.evidence}`).join(' | '),
+        handling: decision.action === 'reject' ? '打回修正' : '放行', fixedText: fix }, userdata);
+      if (decision.action === 'pass') break;
+      // fail 回填生成端：优先调调用方注入的重生成回调；没接回调就把修正要求
+      // 明确写进复审脚本（不伪装成已重生成），下一轮评委看到的是待修正稿。
+      if (typeof regenerate === 'function') {
+        try {
+          const next = await regenerate({ script, fix, round, name: ctx.name, cat: ctx.cat,
+            recognition: { level: ctx.level, confidence: ctx.confidence } });
+          if (typeof next === 'string' && next.trim()) {
+            script = next;
+            this.log(t, `第三层评委：第 ${round} 轮修正要求已回填生成端，脚本已重生成`);
+          } else {
+            script = String(script || '') + `\n评委修正要求（第 ${round} 轮）：${fix}`;
+            this.log(t, `第三层评委：生成端回调未返回新脚本，第 ${round} 轮修正要求作为待修正稿进入复审`);
+          }
+        } catch (e) {
+          script = String(script || '') + `\n评委修正要求（第 ${round} 轮）：${fix}`;
+          this.log(t, `第三层评委生成端回填异常（按待修正稿复审）：${e.message || e}`);
+        }
+      } else {
+        script = String(script || '') + `\n评委修正要求（第 ${round} 轮）：${fix}`;
+        this.log(t, `第三层评委：未注入生成端回调，第 ${round} 轮修正要求作为待修正稿进入复审`);
+      }
+    }
+    out.fix = fix;
+    if (decision && decision.forcePass) this.log(t, `第三层评委：${decision.reason}`);
+    return out;
+  }
+
+  /**
    * 让豆包自己写一版视频提示词（任务参数 promptMode=doubao 时才走）。
    * 约束和本地模板是同一套（镜头数按片长 / 前 3 秒亮货 / 不穿帮 / 卖点落到动作 / 人群场景贴合），
    * 只是分镜正文由它写；写完原样取回，再拿这段去出片。
@@ -1103,7 +1359,12 @@ class Pipeline {
    * 任何一步失败都返回 ''，由调用方回退本地模板 —— 提示词环节不能把整个任务卡死。
    */
   async promptByDoubao(t, drv, acc, imagePath, inParams, opts = {}) {
-    const brief = promptLib.buildDoubaoBrief(inParams);
+    let brief = promptLib.buildDoubaoBrief(inParams);
+    // 第 73 条试点：AI 代写这条路本来就要发图，顺手让它先回 7 字段结构化 JSON。
+    // 只在有图时加；本地模板路径一个字都不动。
+    const imgCount = (Array.isArray(imagePath) ? imagePath : [imagePath]).filter(Boolean).length;
+    const wantJson = imgCount > 0 && opts.withImageJson !== false;
+    if (wantJson) brief += '\n' + IMGJSON.contract();
     try {
       if (!opts.skipNewChat) {
         await drv.openNewChat((this._chatUrl || this.host.config.chatUrl));
@@ -1142,7 +1403,32 @@ class Pipeline {
         },
         cancelled: () => this.isCancelled(t)
       });
-      const txt = promptLib.cleanDoubaoPrompt(raw);
+      let txt = promptLib.cleanDoubaoPrompt(raw);
+      // 第 73 条：把 7 字段 JSON 挖出来存档，并从提示词正文里剥掉，
+      // 否则结构化段会被当成「提示词的一部分」发给视频模型。
+      if (wantJson) {
+        try {
+          const ij = IMGJSON.parse(raw) || IMGJSON.parse(txt);
+          if (ij) {
+            t.imageJson = ij;
+            const empty = IMGJSON.FIELDS.filter(f => !ij[f]);
+            this.log(t, `产品图结构化：${ij._filled.length}/7 字段有值` + (empty.length ? `（空：${empty.join('/')}）` : ''));
+            txt = IMGJSON.strip(txt);
+          } else {
+            t.imageJson = null;
+            this.log(t, '产品图结构化：豆包这次没回 JSON（试点记录为缺失，不影响出片）');
+          }
+        } catch (e) { t.imageJson = null; }
+      }
+      // 第 73 条：豆包按 L4 契约回的判断段单独摘出来，不该混进出片提示词正文。
+      try {
+        const sp = promptLib.splitJudgment(txt);
+        if (sp.judgment) {
+          t.l4Judgment = sp.judgment;
+          this.log(t, `豆包的判断段已存档：${sp.judgment.replace(/\s+/g, ' ').slice(0, 80)}`);
+          if (sp.prompt && sp.prompt.length > 80) txt = sp.prompt;
+        }
+      } catch (e) { /* 拆不出来就用原文 */ }
       if (!promptLib.isUsableDoubaoPrompt(txt)) {
         this.log(t, '豆包写回来的不像提示词：' + String(raw || '').replace(/\s+/g, ' ').slice(0, 90));
         return '';
@@ -1220,7 +1506,7 @@ class Pipeline {
     return `（定位到我的消息=${d.matched ? '是' : '否'}，气泡内图 ${d.n} 张，对话区大图 ${Number(d.chatN) || 0} 张，位置=${d.where}）`;
   }
 
-  extractShots(text, max = 8, sell = '') {
+  extractShots(text, max = 8, sell = '', opts = {}) {
     const src = String(text || '');
     if (!src.trim()) return [];
     const tidy = (s) => String(s || '')
@@ -1282,6 +1568,9 @@ class Pipeline {
     };
 
     const lines = src.split(/\r?\n/);
+    // Look 的提示词把第一镜钩子写在独立一行（A 版是写在 0%-11% 那一行），两处都认。
+    const hookM = src.match(/第 1 个镜头必须就是这个视觉钩子[，,][^\n：:]*[：:]\s*(.+)$/m);
+    const hookText = hookM ? tidy(hookM[1]).replace(/[。；;]+$/, '') : '';
     const out = [];
     for (let i = 0; i < lines.length && out.length < max; i++) {
       const raw = lines[i];
@@ -1290,6 +1579,22 @@ class Pipeline {
       const p = raw.match(/^\s*\d+(?:\.\d+)?%\s*[-–—~]\s*\d+(?:\.\d+)?%\s*(?:（[^）]{0,12}）)?\s*[：:]\s*(.+)$/);
       if (p) {
         const one = unlabel(String(p[1]).split(/落点\s*[：:]/)[0]).replace(/[|｜]/g, '，');
+        // 第 73 条：第一镜的视觉钩子必须活着到首条。以前整句 66 字一截会把
+        // 「这一镜必须就是这个视觉钩子：…」截掉，三版重抽第一眼永远一样。
+        // 贴纸的第一镜动作已被钉死（只贴图案本体），再塞钩子会和「不许拍成纸」打架。
+        if (!out.length && opts.noHook !== true) {
+          const hm = /[；;]?\s*这一镜必须就是这个视觉钩子[：:]\s*(.+)$/.exec(one);
+          if (hm) {
+            const base = one.slice(0, hm.index);
+            const head = cut(base, 34);
+            const hook = cut(hm[1], 40);
+            if (hook.length >= 8) { out.push(tidy(`${head}；开场画面：${hook}`)); continue; }
+          } else if (hookText) {
+            const head = cut(one, 34);
+            const hook = cut(hookText, 40);
+            if (hook.length >= 8) { out.push(tidy(`${head}；开场画面：${hook}`)); continue; }
+          }
+        }
         if (one.length >= 6) out.push(cut(one, SHOT_MAX));
         continue;
       }
@@ -1326,14 +1631,81 @@ class Pipeline {
     return out.slice(0, max).map(s => String(s).replace(/[。；;]+$/, '').trim()).filter(Boolean);
   }
 
+  /**
+   * 「这个任务要不要走白底图」的唯一判定（第 70 条）。
+   * 抽成纯函数便于自检直接调——白底化把贴纸包成方白图是白边最直接的那个源头。
+   * @returns {{do:boolean, why:string}} why: 'sticker' 贴纸强制跳过 / 'param' 用户勾掉 / '' 正常处理
+   */
+  shouldProcessImage(params = {}) {
+    if (STK.isSticker({ name: params.name, category: params.category })) return { do: false, why: 'sticker' };
+    if (params.doImage === false) return { do: false, why: 'param' };
+    return { do: true, why: '' };
+  }
+
+  /**
+   * 贴纸参考图去背（第 70/71 条）：白底 + 虚线框 + 尺寸标注 + 边缘白雾一起清掉，
+   * 只留图案，输出**透明通道**。失败不阻断任务：退回原图并在日志里明说「可能带白边」。
+   * @param {object} t 任务
+   * @param {string[]} refs 原参考图
+   * @param {string} dir 任务目录（去背图写这里，重抽时可直接覆盖）
+   */
+  matteStickerRefs(t, refs, dir) {
+    const out = [];
+    let okN = 0;
+    for (const p of refs) {
+      const dst = path.join(dir, `${path.basename(p, path.extname(p))}_贴纸去背_${MATTE.VER}.png`);
+      try {
+        if (fs.existsSync(dst) && fs.statSync(dst).mtimeMs >= fs.statSync(p).mtimeMs) {
+          out.push(dst); okN++;
+          continue;
+        }
+        const r = MATTE.matteFile(p, dst);
+        if (r && r.ok) {
+          okN++;
+          out.push(dst);
+          this.log(t, `贴纸参考图去背：${path.basename(p)} → 只留图案，去掉白底 / 虚线框 / 尺寸标注`
+            + `（清掉 ${Math.round((r.removed || 0) * 100)}% 像素，其中虚线细线 ${r.thinned || 0} 个，`
+            + `输出 ${r.w}×${r.h}，透明背景）`);
+          if (r.small) {
+            this.log(t, `⚠ 去背后的图案只有 ${r.w}×${r.h}，原图里图案占比太低，参考图会偏糊；`
+              + `建议换一张图案占满画面的商品图重跑`);
+          }
+        } else {
+          // 去背失败退回原图：不发一张「被清空 / 没清干净」的图上去，那比原图更糟。
+          out.push(p);
+          this.log(t, `贴纸去背没成功（${(r && r.err) || '未知原因'}），仍用原图当参考，可能带白边`);
+        }
+      } catch (e) {
+        out.push(p);
+        this.log(t, '贴纸去背异常，退回原图：' + String((e && e.message) || e));
+      }
+    }
+    // 只有**每一张**都去背成功，才能对模型说「参考图图案外是透明背景」。
+    // 混着传（一张透明、一张白底）时说这句话等于撒谎，模型会把白底那张连纸一起贴。
+    t._stickerMatte = refs.length > 0 && okN === refs.length;
+    if (okN > 0 && okN < refs.length) {
+      this.log(t, `参考图 ${refs.length} 张里只有 ${okN} 张去背成功，`
+        + `提示词不再声明「透明背景」（避免白底那张被连纸贴上去）`);
+    }
+    return out;
+  }
+
   buildVideoRequest(t, name, ratio) {
     const p = t.params || {};
+    // 第 71 条：贴纸是内置特殊流程，只认商品名里的「（贴纸）」标记；品类、卖点都不参与。
+    // 标记只是开关，不属于商品名 —— 判定后再摘掉，发给豆包的请求里不出现「（贴纸）」。
+    // 任务卡片仍显示原名，用户一眼认得出。
+    const stk = STK.isSticker({ name });
+    // 第 72 条：面具（不含圣诞 / 万圣 / 儿童 / 防护字样）单独一套纪律
+    const msk = MASK.isMask({ name });
+    const rawName = String(name || '');
+    name = STK.stripMark(rawName);
     const dur = Number(p.duration) || 15;
     const noVoice = p.noVoice !== false;
     const noText = p.noText !== false;
     // 模板脚本里的 {sell1} 占位符要用真卖点填，否则会原样发给豆包
     const sellFirst = String(p.sellingPoints || '').split(/[，,、;；\s]+/).filter(Boolean)[0] || '';
-    const shots = this.extractShots(t && t.prompt, 8, sellFirst);
+    const shots = this.extractShots(t && t.prompt, 8, sellFirst, { noHook: stk });
     // 第 42 条：首条以前只有「请生成…」+ 8 条镜头，而界面/写盘那份提示词里还有相机身份、
     // 画风、视频形态、品类与形态、用途、场景、人物、节奏 —— 两边差太远，出片就退化成
     // 「拿在手里转一圈」的产品展示片。这里把那几项压成两三句口语，插在镜头列表前面；
@@ -1345,7 +1717,9 @@ class Pipeline {
           scene: p.scene, duration: dur, ratio, logoText: p.logoText, extra: p.extra,
           variant: Number(p.variant) || 0, formatKey: p.formatKey || '',
           noText: p.noText !== false, noVoice: p.noVoice !== false,
-          noAmbient: p.noAmbient === true, audio: p.audio || ''
+          noAmbient: p.noAmbient === true, audio: p.audio || '',
+          occasion: p.occasion || '',
+          _stk: stk   // 名字里的「（贴纸）」已摘掉，靠这个标志继续走贴纸流程
         });
       } catch (e) { return null; }
     })();
@@ -1353,10 +1727,36 @@ class Pipeline {
     // ① 现实逻辑只留核心（去掉「跟上面的场景、拍法自然配合就行」的协同尾巴）；
     // ② 砍「使用顺序」——现实逻辑已说了怎么用，分镜里也有动作，重复度最高。
     // 分镜和约束区绝不砍：它们决定出片有没有镜头、会不会穿帮。
-    const capRequest = (arr, b) => {
-      const CAP = 1250;
+    // 第 73 条：超限时按「谁更不重要」依次让位，顺序是：
+    //   ① 裁剪常规冗余（现实逻辑尾巴 / steps / 场景人物 / 画风），自查段与镜头不动；
+    //   ② 还超 → 让出第一镜的「开场画面：…」钩子句（钩子不是硬要求）；
+    //   ③ 还超 → 才允许压/砍自查段；
+    //   ④ 仍超 → 照发并留一条日志（不许静默）。
+    // 以前没有 ②，加钩子之后贴纸这类长片会先被砍掉 RL-013 自查段 —— 那是真会出废片的。
+    const finishRequest = (arr, b) => {
+      const CAP = QC.REQUEST_CAP;
+      const noHook = () => {
+        const cut = arr.slice();
+        const i = cut.findIndex(s => /开场画面：/.test(s));
+        if (i >= 0) cut[i] = cut[i].replace(/[；;]\s*开场画面：.*$/, '');
+        return cut;
+      };
+      const tried = [];
+      for (const [list, keepCheck] of [[arr, true], [noHook(), true], [arr, false], [noHook(), false]]) {
+        const out = capRequest(list, b, keepCheck);
+        tried.push(out);
+        if (out.length <= CAP) return out;
+      }
+      const out = tried.reduce((a, x) => (x.length < a.length ? x : a), tried[0]);
+      try { this.log(t, `首条超限发出（${out.length} 字，上限 ${CAP}）`); } catch (e) { /* 纯函数调用时没有 host */ }
+      return out;
+    };
+    const capRequest = (arr, b, keepCheck = false) => {
+      const CAP = QC.REQUEST_CAP;
       let out = arr.join('\n');
       if (out.length <= CAP) return out;
+      // 第 60 条既有顺序：先砍现实逻辑尾巴 → steps → 场景人物 → 画风；
+      // 第 67 条自查段排在这些之后才精简/砍掉，镜头与约束区绝不砍。
       if (b && b.reality) {
         const i = arr.indexOf(b.reality);
         if (i >= 0) {
@@ -1366,6 +1766,103 @@ class Pipeline {
       }
       if (out.length > CAP && b && b.steps) {
         const i = arr.indexOf(b.steps);
+        if (i >= 0) { arr.splice(i, 1); out = arr.join('\n'); }
+      }
+      // ③ 仍超：场景行只留「场景：…」，砍掉人物半句（动作和状态 already 在分镜里，
+      //    宁可少说一句，也不能让首条超 1250 把参数卡顶掉）。
+      if (out.length > CAP && b && b.scene) {
+        const i = arr.indexOf(b.scene);
+        if (i >= 0) {
+          const shorter = String(b.scene).replace(/。人物：[^。]*。$/, '。');
+          if (shorter !== b.scene) { arr[i] = shorter; out = arr.join('\n'); }
+        }
+      }
+      // ④ 最后才动画风后半句：质感描述可以省，镜头和约束一个字都不许动。
+      if (out.length > CAP && b && b.shoot) {
+        const i = arr.indexOf(b.shoot);
+        if (i >= 0) {
+          const shorter = String(b.shoot).replace(/；画风是[^。]*。$/, '。');
+          if (shorter !== b.shoot) { arr[i] = shorter; out = arr.join('\n'); }
+        }
+      }
+      // ④.3 拍法的相机句（「相机是胸前/头盔固定机位，广角 24mm，画面随呼吸轻微起伏」）
+      //     是氛围描述，可以省；钩子（前 1.6 秒靠什么抓人）不能先省。
+      if (out.length > CAP && b && b.shoot) {
+        const i = arr.findIndex(x => /^拍法：/.test(x));
+        if (i >= 0) {
+          const shorter = arr[i].replace(/相机是[^。]*。/, '');
+          if (shorter !== arr[i] && shorter.length > 40) { arr[i] = shorter; out = arr.join('\n'); }
+        }
+      }
+      // ④.6 自查段先「瘦身」再考虑删内容：把逐条说明压成编号清单（编号与第一层 RL 完全一致），
+      //     信息不丢、字数省一半。这一步必须在砍现实逻辑之前 —— 否则会出现
+      //     「现实逻辑被砍掉、自查段还挂着四条长解释」这种反过来的让位。
+      if (out.length > CAP && b && b.selfCheck) {
+        const i = arr.indexOf(b.selfCheck);
+        if (i >= 0) {
+          const ids = (String(b.selfCheck).match(/RL-\d{3}/g) || []).join('/');
+          const shortCheck = ids ? `出片前自查，不对按对的拍：${ids}。` : null;
+          if (shortCheck && shortCheck.length < String(b.selfCheck).length) {
+            arr[i] = shortCheck;
+            out = arr.join('\n');
+          }
+        }
+      }
+      // ④.8 第 73 条（04 §7）：第三级裁剪——场景句压到 40 字、wear 句只留「部位 + 比例」核心。
+      // 只压这两句，分镜与约束区一个字都不许动（出片有没有镜头、会不会穿帮全靠它们）。
+      if (out.length > CAP && b && b.scene) {
+        const i = arr.indexOf(b.scene);
+        if (i >= 0) {
+          const src = String(b.scene);
+          // 场景句形如「场景：xxx。人物：xxx。」——只截场景本体，人物半句原样保留
+          const m = src.match(/^场景：([\s\S]*?)(。人物：[\s\S]*)?$/);
+          const body = (m && m[1]) || src;
+          const rest = (m && m[2]) || '';
+          if (body.length > 40) {
+            arr[i] = `场景：${body.slice(0, 40).replace(/[、，；：]$/, '')}${rest}`;
+            out = arr.join('\n');
+          }
+        }
+      }
+      if (out.length > CAP && b && b.wear) {
+        const i = arr.indexOf(b.wear);
+        if (i >= 0) {
+          const src = String(b.wear);
+          // 只留「穿在哪里 + 尺寸比例」：第一句 + 任何含直径/宽/比例/不超过的句子。
+          // 耳饰「耳钉直径约等于耳垂宽」这种句子是用户实测钉死的，不能当冗余砍掉。
+          const clauses = src.split(/[；;。]/).filter(Boolean);
+          const keep = clauses.filter((c, k) => k === 0 || /比例|直径|宽度|宽约|不超过|约等于|cm|厘米/.test(c));
+          const shorter = keep.join('；') + '。';
+          if (shorter.length < src.length) { arr[i] = shorter; out = arr.join('\n'); }
+        }
+      }
+      // ④.4 仍超才动钩子：前三步都改不动「核心内容」，钩子虽然权重最高，
+      //     但在 1250 的硬天花板下，先省修辞、后省钩子、最后才动现实逻辑与自查。
+      if (out.length > CAP) {
+        const i = arr.findIndex(x => /开场画面：/.test(x));
+        if (i >= 0) {
+          const shorter = arr[i].replace(/[；;]\s*开场画面：.*$/, '');
+          if (shorter !== arr[i]) { arr[i] = shorter; out = arr.join('\n'); }
+        }
+      }
+      // ④.5 仍超：整行砍现实逻辑短句（穿戴类的「怎么穿」已由 brief.wear 说过，
+      //     这句重复度最高）。第 68 条加了围裙系带约束后，防水围裙这类
+      //     8 镜全长形态会顶到 1250，必须先砍重复句，绝不能动镜头和约束。
+      if (out.length > CAP && b && b.reality) {
+        // 带地点防护的句子（棉拖「只在家里和门口，别穿到街上」）最后一个才动 ——
+        // 它挡的是真实会出的废片（拖鞋被穿到马路上），不是冗余。
+        const i = arr.findIndex(x => /^现实逻辑/.test(x));
+        const guarded = i >= 0 && /别穿到|只在|不能出现在|只适合|要再穿|别光脚|踩地/.test(arr[i]);
+        if (i >= 0 && !guarded) { arr.splice(i, 1); out = arr.join('\n'); }
+      }
+      // ④.9 贴纸专属：分镜与白边/零厚度约束一个字都不许动，只能从收尾句里省。
+      if (out.length > CAP && stk) {
+        const i = arr.findIndex(x => /^最后一个镜头定格收尾/.test(x));
+        if (i >= 0) { arr.splice(i, 1); out = arr.join('\n'); }
+      }
+      // ⑤ 最后一档：整段砍自查段（keepCheck 时不砍，交给外层换一种让位方式）。
+      if (!keepCheck && out.length > CAP && b && b.selfCheck) {
+        const i = arr.findIndex(x => /自查|核对/.test(x));
         if (i >= 0) { arr.splice(i, 1); out = arr.join('\n'); }
       }
       return out;
@@ -1378,13 +1875,35 @@ class Pipeline {
       if (brief.goods) L.push(brief.goods);
       if (brief.scene) L.push(brief.scene);
       // steps 单独一段：首条超 1250 时要能单独定位并砍掉（见 capRequest）
-      if (brief.steps) L.push(brief.steps);
+      // 贴纸的「擦干净 → 撕背纸 → 对准 → 压平」已经逐条写进分镜，steps 再写一遍是重复；
+      // 首条字数要留给「零厚度 / 纯黑只是底色」这类更关键的约束（第 70 条续）。
+      if (brief.steps && !stk) L.push(brief.steps);
       // 第 60 条：现实逻辑短句（穿袜→穿鞋→出门这类生活常识），和上面的场景、
       // 下面的分镜自然配合；不覆盖形态场景、不禁止地点、不要求换形态。
       // 只在专属规则命中时出现，完整协同版在写盘提示词和 AI 任务书里。
       if (brief.reality) L.push(brief.reality);
       // 穿戴类（鞋 / 袜 / 面具 / 手套 / 帽子 / 眼镜 / 首饰 / 围裙）：「穿上之后」才是卖点
       if (brief.wear) L.push(brief.wear);
+      // 第 67 条第二层：生成方自查段（仍是一条消息内，不违反首条主义）。
+      // 清单条目从第一层 RL 表抽取，编号一致，禁止另写一份导致漂移。
+      // 正面说「自己先核对、有问题直接按对的拍」，不让模型输出自查过程。
+      if (QC.SELF_CHECK_ENABLED) {
+        try {
+          // 第 68 条：按当前商品挑相关检查项（围裙带 RL-003/RL-011、洗衣袋带 RL-012），
+          // 不再固定取前 4 条；cats 只在识别出 key 时参与过滤。
+          const items = RC.selfCheckList(QC.SELF_CHECK_MAX_ITEMS, {
+            // 用**原名**：RL-013 的 nameRe 认「（贴纸）」标记，摘掉标记就选不中这条
+            name: rawName || p.name || '',
+            cat: (t.recognition && t.recognition.cat) || ''
+          });
+          if (items.length) {
+            const selfText = '出画面前先自己核对这几条，发现不对就按对的拍，不用把核对过程说出来：'
+              + items.map(i => `${i.id} ${i.text}`).join('；') + '。';
+            brief.selfCheck = selfText;
+            L.push(selfText);
+          }
+        } catch (e) { /* 清单不可用时不注入，不影响出片 */ }
+      }
       // 音频不在这一段发：下面的约束区（「声音只要音效/只要背景音乐」）统一说一次就够了，
       // 两处都说会让首条凭空多 50 字并且前后措辞不一致（第 52 条自检发现）。
       L.push('');
@@ -1410,13 +1929,45 @@ class Pipeline {
         // 豆包会二选一，通常就是把穿戴镜头删掉（第 50 条）。
         // 「真的要穿在X上」「不要只拿在手里」已经由上面 brief.wear 说过，这里只说机位纪律（省 40 字）。
         L.push('从第 1 个镜头起就有人体部位入画，至少两个镜头压到穿戴部位拍清楚「穿上去」的过程。');
-        L.push('全程不露正脸，只拍穿戴部位和邻近身体，商品始终是画面主体。');
+        // 第 72 条：面具就戴在脸上，「不露正脸」会把产品本身挡掉。改成「允许露脸，
+        // 但只给半张脸在光里、半张压暗，不做证件照式的大特写」。
+        L.push(msk
+          ? '面具就戴在脸上，允许露脸：半张在光里、半张压暗，不做证件照式大特写、不对着镜头说话；商品始终是画面主体。'
+          : '全程不露正脸，只拍穿戴部位和邻近身体，商品始终是画面主体。');
+        // 第 72 条：给首条一句调性锚（分镜里已经写了动作，这里只防「拍成热闹节日感」）。
+        if (msk) {
+          L.push('调性走「魅惑氛围」：慢、暗、留白，靠眼神和光影说话，别拍成节日热闹感。');
+        }
+        // 第 68 条：围裙腰带在身前打结是用户反复实测到的穿帮（正面看像系了个前腰封）。
+        // 这句放在约束区（capRequest 绝不砍），保证任何形态、任何分镜都带上；
+        // 穿戴引导 wear.js 的 apron.wear 已同步改成「只在后腰打结」，两处口径一致。
+        if (/围裙|厨师裙|烘焙裙/.test(name)) {
+          L.push('围裙腰带只从身后绕、在后腰打结，结和带尾留在背后；绝不绕回肚子前面系，也不在胸腹前打交叉结。');
+        }
       } else {
         L.push(personEarly
           ? '画面里不要出现正脸特写，人物只拍侧身、背影和手部；商品始终是画面主体。'
           : '前 4 个镜头只拍产品本身，人物从第 5 个镜头才出现；全程不露正脸，人物只拍手部、侧身和背影。');
       }
-      L.push('产品的外观、颜色、材质、比例和参考图严格一致，不换款、不换色、不增减细节，不穿模不穿帮。');
+      // 第 70 条：贴纸换个说法。原来那句「外观、颜色、材质、比例和参考图严格一致」
+      // 会把参考图的白底和方形纸边一起锁成商品，模型就把整块白底贴到车上。
+      // 贴纸只说「图案一致」，并把「只有图案、无底纸」写进约束区（这段不会被 capRequest 砍）。
+      if (stk) {
+        L.push(STK.shortLine({ name }, { name }));
+        // 第 70 条续（12-03 11:3x 真机白边仍在）：只锁图案还不够，模型会把贴纸当成
+        // 有厚度的硬片「浮」在漆面上（还带投影）。这里把「零厚度」写进不会被砍的约束区。
+        // 第 71 条（12-03 11:44 用户实测撕纸镜头穿模）：**明确禁止撕纸**——只要允许撕背纸，
+        // 模型就画一只手捏着一大张白纸糊在车门上，纸边和车漆融在一起。统一走
+        // sticker.zeroThicknessLine()，去背成功时再补「纯黑只是预览底色」。
+        L.push(STK.zeroThicknessLine(t._stickerMatte));
+      } else {
+        // 第 73 条试点：有产品图结构化 JSON 时，把泛泛的「与参考图一致」换成具名保持项
+        // （主色 / 关键结构），句式长度与原句相当，不额外吃首条字数。
+        const keep = (() => { try { return IMGJSON.keepLine(t.imageJson, { logoText: p.logoText }); } catch (e) { return ''; } })();
+        L.push(keep && keep.length <= 60
+          ? keep
+          : '产品的外观、颜色、材质、比例和参考图严格一致，不换款、不换色、不增减细节，不穿模不穿帮。');
+      }
       const sp1 = String(p.sellingPoints || '').replace(/\s+/g, ' ').trim();
       if (sp1) L.push(`卖点只讲画面里能看到的这几条，不要自己加：${sp1.slice(0, 80)}`);
       const audioM = String(p.audio || '').toLowerCase();
@@ -1425,15 +1976,18 @@ class Pipeline {
       } else if (audioM === 'bgm') {
         L.push('声音只要背景音乐：铺一条干净的音乐，不要人声、不要口播、不要环境杂音和音效点缀。');
       } else {
-        L.push(noVoice
-          ? '声音只要轻快的背景音乐和产品本身的真实音效，不要对白、不要口播、不要人声。'
-          : '声音用轻快背景音乐加一句简短女声画外音，只讲卖点，不要长篇口播。');
+        // 第 72 条：面具不要「轻快」——轻快 + 节日感是这条片子最想甩掉的东西。
+        L.push(msk
+          ? '声音用低沉氛围的配乐加真实摩擦声，不要欢快或节日感的音乐，不要对白、不要口播、不要人声。'
+          : (noVoice
+            ? '声音只要轻快的背景音乐和产品本身的真实音效，不要对白、不要口播、不要人声。'
+            : '声音用轻快背景音乐加一句简短女声画外音，只讲卖点，不要长篇口播。'));
       }
       L.push(noText
         ? '画面里不要出现任何字幕和文字。'
         : '画面文字只保留极少量要点花字，不要逐句字幕。');
       L.push('最后一个镜头定格收尾，停在产品上，不要淡出。');
-      return capRequest(L, brief);
+      return finishRequest(L, brief);
     }
     // 兜底：没有可用分镜（跳过提示词环节 / 脚本没写镜头行）→ 通用 8 条
     if (brief && brief.pace) L.push(brief.pace);
@@ -1441,12 +1995,15 @@ class Pipeline {
     L.push('1. 一共 8 个镜头，每个 1 到 2 秒，镜头之间衔接自然连续。');
     if (brief && brief.wear) {
       L.push('2. 前 3 个镜头做产品展示：外观全貌、材质细节、关键结构，画面里不出现人物。');
-      L.push('3. 从第 4 个镜头起有人体部位入画，至少两个镜头拍清楚「穿上/戴上」的过程和穿上后的效果；全程不露正脸，只拍穿戴部位。');
+      L.push('3. 从第 4 个镜头起有人体部位入画，至少两个镜头拍清楚「穿上/戴上」的过程和穿上后的效果；全程不露正脸，只拍穿戴部位。'
+        + (/围裙|厨师裙|烘焙裙/.test(name) ? '围裙腰带只从身后绕、在后腰打结，结和带尾留在背后，绝不绕回肚子前面系。' : ''));
     } else {
       L.push('2. 前 4 个镜头只做产品展示：外观全貌、材质细节、关键结构、使用场景，画面里不出现人物。');
       L.push('3. 后 4 个镜头才出现人物实际使用这个产品，只拍手部和侧身背影，不露正脸，动作完整自然。');
     }
-    L.push('4. 全程产品的外观、颜色、材质、比例和参考图严格一致，不换款、不换色、不增减细节，不穿模不穿帮。');
+    L.push(stk
+      ? `4. ${STK.shortLine({ name }, { name })}`
+      : '4. 全程产品的外观、颜色、材质、比例和参考图严格一致，不换款、不换色、不增减细节，不穿模不穿帮。');
     const sp = String(p.sellingPoints || '').replace(/\s+/g, ' ').trim();
     if (sp) L.push(`5. 核心卖点只讲这几点，不要自己加：${sp.slice(0, 100)}`);
     const audioM2 = String(p.audio || '').toLowerCase();
@@ -1459,7 +2016,7 @@ class Pipeline {
       ? '7. 画面里不要出现任何字幕、花字和文字。'
       : '7. 画面文字只保留极少量要点花字，不要逐句字幕。');
     L.push('8. 最后一个镜头定格收尾，停在产品上，不要淡出。');
-    return capRequest(L, brief);
+    return finishRequest(L, brief);
   }
 
   async generateVideo(t, drv, acc, imagePaths, dir, shotDir, fail) {

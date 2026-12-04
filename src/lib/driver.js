@@ -1117,6 +1117,28 @@ class Driver {
   }
 
   /**
+   * 顺手读一次剩余额度（探针 v23 quotaMeter）。
+   * 只在任务本来就打开着的页面上读文字，不点菜单、不跳页面。
+   * 读不到就是 found=false —— 上层记「本次未采集」，**不许**当 0。
+   * @returns {{found:boolean, remaining:number|null, limit:number|null, sample:string}}
+   */
+  async quotaMeter() {
+    const empty = { found: false, remaining: null, limit: null, sample: '' };
+    const r = await this.js('(window.__DB && __DB.quotaMeter ? __DB.quotaMeter() : { found:false, remaining:null, limit:null, sample:\'\' })')
+      .catch(() => empty);
+    if (!r || typeof r !== 'object' || !r.found) return empty;
+    const n = Number(r.remaining);
+    if (!Number.isFinite(n) || n < 0) return empty;
+    const lim = Number(r.limit);
+    return {
+      found: true,
+      remaining: n,
+      limit: Number.isFinite(lim) && lim > 0 ? lim : null,
+      sample: String(r.sample || '').slice(0, 80)
+    };
+  }
+
+  /**
    * 页面上的「今日视频生成免费额度已用完」横幅（探针 v18 quotaBanner）。
    * 额度核对 / 派任务前预检都用它：横幅是对话里的系统提示块，
    * 只看 lastMsg 会漏，而漏了就会往一个已经没额度的号上派任务、白等到超时。

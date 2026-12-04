@@ -13,8 +13,11 @@
 //   · 抽象营销四特征（人设降维 / 语言解构 / 行为反逻辑 / 情绪真实）
 //   · 广告法合规红线（绝对化用语、疗效断言、虚假承诺、版权形象）
 //
-//  这一层不 require 任何其它模块，纯数据 + 纯函数，方便单测。
+//  这一层不 require 业务模块，纯数据 + 纯函数，方便单测。
+//  唯一例外：mask.js 也是纯数据（第 72 条面具的品类 / 调性口径），require 它不会引入副作用。
 // ============================================================
+const MASK = require('./mask');
+const SEED = require('./seed');
 
 // ------------------------------------------------------------
 //  一、情绪价值：观众到底在为什么买单
@@ -111,12 +114,58 @@ const EMOTIONS = [
     risk: '变形过程必须真实连续，不能跳帧魔术；不能承诺功能之外的效果'
   },
   {
+    // 第 72 条：面具 / 脸谱的专属调性。用户原话「偏氛围感、魅惑感去走」——
+    // 这类商品卖的不是功能，是「看不全、想再看一眼」的那口气。
+    key: 'charm', label: '魅惑氛围',
+    want: '看不全，才想再看一眼',
+    // trigger 只写商品名级别的词：卖点里出现「氛围感」不该把别的商品也拉成魅惑片
+    trigger: /面具|脸谱/i,
+    act: '半张脸留在暗部，眼神从面具的镂空处看过来；动作慢、幅度小，只有转头、抬眼、指腹掠过边缘',
+    sound: '极轻的环境底噪 + 一声布料或皮革摩擦；不要节日铃铛、不要欢快 BGM',
+    risk: '不做低俗暗示、不做恐怖惊悚、不露肤过度；画面里不出现节日布置'
+  },
+  {
     key: 'focus', label: '专注爽感',
     want: '看着就舒服，别停',
     trigger: /整齐|收纳|对齐|贴合|无缝|干净|擦|洗|去污|除|静音|顺滑|丝滑/i,
     act: '微距 + 完美对称：一排对齐、一擦到底、一贴无缝、一拉到底；动作只做一次但做得极准',
     sound: '干净的摩擦声、贴合声、水流声，音量偏大（ASMR）',
     risk: '不能靠加速剪辑伪造效果；脏→净的转变必须一镜内完成才可信'
+  },
+  // ===== 第 73 条：场合层要用的 4 个情绪（04 §5 / 06 三份表反复点名）=====
+  // 以前这些语义只能借 flex/heal 顶替，导致「晚宴」「家宴」「小聚」全被拍成同一种慢镜。
+  // trigger 刻意收窄到只认明确场合词，避免把「质感」这类泛词从 flex 抢走。
+  {
+    key: 'elegant', label: '优雅体面',
+    want: '不用说话，站在那儿就对了',
+    trigger: /晚宴|礼服|婚礼|优雅|体面|宴会/i,
+    act: '姿态舒展、肩背打开，动作慢而稳；镜头从侧后方绕到正面，衣服与饰品的线条在光里走一遍',
+    sound: '弦乐或钢琴单音铺底，环境声很轻，没有鼓点',
+    risk: '不做夸张表情与大幅动作，不堆奢侈品 logo，不出现可读品牌名'
+  },
+  {
+    key: 'joy', label: '欢乐',
+    want: '这东西让今天变好玩了',
+    trigger: /聚会|小聚|碰杯|庆生|派对|欢乐|零食/i,
+    act: '多人同框的真实反应：笑出声、伸手抢、碰杯；镜头跟着动作轻微晃动，保留一点失焦',
+    sound: '真实人声底噪 + 轻快节奏，笑声不修饰',
+    risk: '不演、不喊口号；不出现酒桌劝酒与未成年人饮酒'
+  },
+  {
+    key: 'warm', label: '温暖',
+    want: '有人一起吃、一起用，才叫好',
+    trigger: /家宴|年夜饭|一家人|全家|热腾腾|待客/i,
+    act: '热气、递碗、夹菜、添饭这些「有人在照顾你」的动作；镜头停在家人的手和桌面的热气上',
+    sound: '碗筷轻碰、汤在锅里咕嘟，配很轻的暖调音乐',
+    risk: '不做煽情表演、不摆拍全家福；不出现可读文字与品牌'
+  },
+  {
+    key: 'mystery', label: '神秘',
+    want: '看不清，所以想靠近',
+    trigger: /神秘|半张脸|暗部|若隐若现/i,
+    act: '半侧脸与局部先入画，主体藏在暗部或遮挡后；一次缓慢的揭示，只露一半就停住',
+    sound: '低频铺底 + 一次呼吸声，留白多',
+    risk: '不做恐怖惊悚、不做低俗暗示；不把商品拍得看不清结构'
   }
 ];
 
@@ -209,6 +258,17 @@ const TRENDS = [
     act: '固定机位、稳画面，让字幕（如果允许）承担全部笑点',
     fit: ['office', 'digital', 'food', 'beauty'],
     ban: '仅在允许字幕时使用；默认无字幕的片子里禁止依赖这条'
+  },
+  {
+    // 第 72 条：面具的梗型。不借搞笑结构，借「眼神叙事」——
+    // 先用暗部藏住大半张脸，只留眼睛，让观众自己盯下去。
+    // 必须排在数组最后：`hits[0]` 是「没有更合适就选它」的兜底，
+    // 放前面会把耳钉、口红这类商品也带成「眼神对峙」（golden 抓到的）。
+    key: 'gaze', label: '眼神对峙',
+    how: '不急着给全貌：先用暗部和遮挡藏住大半张脸，只留一双眼睛，让观众自己盯着看下去',
+    act: '镜头从背光的一面慢慢转到光里，眼神从镂空处抬起来看过来；中途一次轻微停顿，停在观众以为要眨眼的地方',
+    fit: ['mask', 'festival', 'beauty', 'apparel', 'jewelry'],
+    ban: '不做跳吓惊悚、不做低俗暗示；单次直视镜头不超过 2 秒'
   }
 ];
 
@@ -272,6 +332,15 @@ const VHOOKS = [
     fit: /health|apparel|food|drinkware|beauty|digital/i
   },
   {
+    // 第 72 条：面具的开场钩子。它不能靠「极近质感」那套（绒毛、水珠、金属反光），
+    // 也不能靠「一半脏一半净」——面具的钩子只有一样东西：一双还没抬眼就看过来的眼睛。
+    key: 'gazefirst', label: '眼神开场',
+    text: '第一帧不给全脸：只给面具的镂空处和一双眼睛，其余全暗，还没来得及看清是谁；第二帧灯才慢慢亮起来',
+    fit: /面具|脸谱/,
+    // 注：fit 是正则，直接匹配商品名 / 卖点，不会误伤别的品类
+    ban: '不做跳吓、不把眼睛拍成恐怖片特写'
+  },
+  {
     key: 'push', label: '迎镜推近',
     text: '商品被人直接怼向镜头，占满画面到失焦，再一下拉开看清它是什么',
     fit: /food|drinkware|beauty|toy|stress/i
@@ -294,6 +363,60 @@ const HOOK_LINES = [
   { key: 'suspense', label: '悬念', lines: ['这个东西第一次见的人都猜错', '我先不说它是什么', '拆开之前，你绝对猜不到', '它到底能装多少？'] },
   { key: 'identity', label: '身份代入', lines: ['如果你是{crowd}，这条一定要看完', '{crowd}的痛，只有{crowd}懂', '给{crowd}的一个小建议', '{crowd}别再买错第二次'] },
   { key: 'data', label: '数据锚点', lines: ['{num}，我用了一个月才敢说', '实测{num}，不是嘴上说说', '同样的价格，它能做到{num}', '{num}之后，我再没换过'] }
+];
+
+// ------------------------------------------------------------
+//  四之二、叙事角度（08 §四 第 ③ 槽）
+//  锚点决定池：痛点锚走「问题解决 / 对比实测 / 日常记录」，
+//  欲望锚走「变身揭示 / 氛围漫游 / 他人视角」。
+//  这是「同一条商品换一版，讲法就不一样」的那一层——只换光换景不换讲法，
+//  三版出来还是同一条片子。slot 里给的是「这一镜怎么拍」的具体指示，
+//  不是禁令，允许模型自己发挥得更好。
+// ------------------------------------------------------------
+const ANCHORS = {
+  pain: {
+    label: '痛点锚',
+    why: '这类商品先解决一个具体麻烦，观众是被「我也这样」拽住的',
+    pool: ['fix', 'compare', 'diary']
+  },
+  desire: {
+    label: '欲望锚',
+    why: '这类商品卖的是「用了之后我是谁」，观众是被画面里的状态吸引的',
+    pool: ['reveal', 'roam', 'others']
+  }
+};
+
+const ANGLES = [
+  {
+    key: 'fix', anchor: 'pain', label: '问题解决',
+    how: '先把那个让人烦的瞬间摆足（脏、乱、塌、不够用），再让商品把它按下去；解决过程要占满两镜，不要一句话带过',
+    land: '把「还没解决时多狼狈」拍足，商品下一镜才动手'
+  },
+  {
+    key: 'compare', anchor: 'pain', label: '对比实测',
+    how: '同一个动作做两遍：不用它一遍、用它一遍，两遍机位和构图对齐，差别让画面自己说；不靠字幕对比',
+    land: '先给「不用它的那一遍」，动作与下一镜严格对齐'
+  },
+  {
+    key: 'diary', anchor: 'pain', label: '日常记录',
+    how: '像手机随手拍的：镜头跟着手走，允许一点抖、一点遮挡，画面里有生活杂物，不追求构图完美',
+    land: '这一拍把动作一次拍完，像自己拍给自己看'
+  },
+  {
+    key: 'reveal', anchor: 'desire', label: '变身揭示',
+    how: '先藏后亮：前一秒只给局部、背影或暗处，一个动作之后整体亮出来，中间不加转场',
+    land: '这一拍压住不给全貌，亮出来留给下一镜'
+  },
+  {
+    key: 'roam', anchor: 'desire', label: '氛围漫游',
+    how: '镜头像路过：从环境慢慢移到商品，光比动作更重要，人物可以只出现半身或背影',
+    land: '这一拍让环境先进来，商品是被遇到的'
+  },
+  {
+    key: 'others', anchor: 'desire', label: '他人视角',
+    how: '镜头是「别人在看」：隔着桌角、门口、肩膀拍过去，带一点旁观的距离感',
+    land: '这一拍从旁观者位置拍，边缘带点前景遮挡'
+  }
 ];
 
 // ------------------------------------------------------------
@@ -324,12 +447,38 @@ const COMPLIANCE = [
 //  这就是「让 AI 理解这件商品该出什么风格」的那张表。
 // ------------------------------------------------------------
 const STYLE_RULES = [
+  // 第 72 条：面具必须先命中这条，否则会落到下面「节日类商品卖的是氛围和仪式」，
+  // 提示词里就会写「先给场景被点亮的瞬间」——那正是用户要取消的圣诞感。
+  {
+    re: /面具|脸谱/i, gate: 'mask',
+    emotion: 'charm', trend: 'gaze',
+    why: '面具卖的是「戴上之后这个人变了」：遮住半张脸、只留眼神，靠光和暗部做氛围，不是节庆布置'
+  },
+  {
+    // 第 73 条（06c §玩具）：慢回弹是「解压」里的另一路 —— 慢慢鼓回来是治愈感，
+    // 用 crazy 的快节奏梗型会把它拍成发疯片。必须排在下面「解压总规则」之前，
+    // 因为 STYLE_RULES 是 find() 首命中（06c 原话「排在解压总规则之后」是按打分机制写的，
+    // 本程序是首命中，所以按机制放前面才真的生效）。
+    re: /慢回弹|捏捏乐|squishy|软糯|糯叽叽/i,
+    emotion: 'heal', trend: 'loop',
+    why: '慢回弹卖的是「它会自己慢慢鼓回来」那口气：看着它恢复比捏它更治愈，节奏要慢放'
+  },
   {
     re: /解压|减压|捏捏|按压|抖|fidget|指尖陀螺|无限魔方|按按乐|键盘钥匙扣|键帽|机械轴|咔哒/i,
     emotion: 'crazy', trend: 'loop', why: '解压类商品卖的不是功能，是「按下去那一下的爽」——必须先让人听到/看到这个爽点'
   },
   {
-    re: /圣诞|万圣|新年|春节|元宵|中秋|生日|派对|节日|cos|精灵|装扮|套装|装饰|灯串|圣诞树/i,
+    // 第 73 条：舞会 / 晚宴这条必须排在节日规则之前。
+    // 以前「舞会面具」里没有节日词，却因为品类锁落到「节日仪式」的 why，整条片子讲成了圣诞。
+    re: /舞会|晚宴|酒会|魅惑|礼服|派对裙|年会/i,
+    emotion: 'charm', trend: 'gaze',
+    why: '卖的是变身感与吸引力：先把「这个人不一样了」拍出来，再给商品细节'
+  },
+  {
+    // 第 73 条：节日规则收窄（04 §5）——只认明确的节日词。
+    // 原来带「装扮 / 套装 / 装饰 / 派对」这类泛词，玩具套装、装饰画、派对用品
+    // 全被拉成「仪式感 × 时间流转」，这是同质化的一个来源。
+    re: /圣诞|万圣|春节|新年|元宵|中秋|生日|情人节|年货|灯串|圣诞树/i,
     emotion: 'ritual', trend: 'timeslip', why: '节日类商品卖的是氛围和仪式，先给「场景被点亮」的瞬间，再给商品细节'
   },
   {
@@ -369,7 +518,13 @@ const STYLE_RULES = [
     emotion: 'safe', trend: 'counter', why: '运动户外卖的是「可靠」：受力、承重、防滑、耐脏，必须真做出来'
   },
   {
-    re: /黑科技|自动|变形|折叠|多功能|秒变|隐藏|机关|磁吸/i,
+    // 06a §四.5：窗帘的遮光 / 隔热 / 隔音卖点走 heal 时「拉上瞬间变暗变静」的爽感出不来，覆盖为 focus。
+    re: /遮光|隔热|隔音|防噪/i,
+    emotion: 'focus', trend: 'beforeafter', why: '遮光隔热的卖点是同一扇窗拉上前后的差别，要让观众看到那一下变暗变静'
+  },
+  {
+    re: /黑科技|自动|扫地机器人|扫拖|机器人|变形|折叠|多功能|秒变|隐藏|机关|磁吸/i,
+    // 06c §八.5：appliance 兜底改 focus 后，扫地机器人这类「它自己会动」靠关键词保住 surprise。
     emotion: 'surprise', trend: 'deadpan', why: '多功能商品的核心是「没想到还能这样」，先给一个看不懂的状态再解开'
   },
   {
@@ -402,11 +557,27 @@ function textOf(input, p) {
 // 结果遥控车、红酒、绘本全被拍成同一种慢镜头——这就是最典型的「一套模板套所有」。
 const EMOTION_BY_CAT = {
   stress: 'crazy', toy: 'surprise', festival: 'ritual', gift: 'surprise',
-  cleaning: 'focus', textile: 'heal', liquor: 'ritual', book: 'focus',
+  cleaning: 'focus', textile: 'heal',
+  // 第 73 条（06c liquor）：仪式感只对宴请/送礼成立，朋友小聚要欢乐、独酌要治愈。
+  // 兜底改成 heal（覆盖 solo + friends 两大主力），宴请由场合层覆盖回 ritual。
+  liquor: 'heal',
+  // 第 73 条（06c book）：没人冲着「专注」买小说。兜底 heal，练字/教辅由场合覆盖 focus。
+  book: 'heal',
   jewelry: 'flex', eyewear: 'flex', pet: 'cute', maternal: 'safe',
-  health: 'safe', sports: 'safe', tool: 'safe', car: 'safe',
-  appliance: 'surprise', digital: 'focus', office: 'focus', kitchen: 'focus',
-  food: 'heal', beauty: 'flex', apparel: 'flex', home: 'heal', drinkware: 'heal'
+  health: 'safe', sports: 'safe',
+  // 第 73 条（06b tool）：safe 是母婴/保健的语义，被借来当工具兜底 ——
+  // 电钻落「安全感」会拍成温吞的说明书片，丢掉利落与成就感。
+  tool: 'focus',
+  car: 'safe',
+  // 第 73 条（06c appliance）：surprise 只对「自己会动」的扫地机成立，
+  // 家电真正的爽点是「脏变净、乱变齐」的专注看效果。
+  appliance: 'focus',
+  digital: 'focus', office: 'focus', kitchen: 'focus',
+  // 第 73 条（06b food）：heal 会把零食拍成慢悠悠的治愈片，食品出单靠的是馋与欢乐。
+  food: 'joy', beauty: 'flex', apparel: 'flex', home: 'heal', drinkware: 'heal',
+  mask: 'charm',  // 第 72 条：面具的兜底调性
+  // 第 73 条：04 §4 要求显式补 garden（06c 定死 heal，显式化现状、零行为变化）
+  garden: 'heal'
 };
 
 // ------------------------------------------------------------
@@ -422,12 +593,12 @@ const FORMAT_EMOTION = {
   ugc: ['safe', 'heal'],
   skit: ['surprise', 'heal'],
   interview: ['social', 'surprise'],
-  ootd: ['flex', 'social'],
+  ootd: ['flex', 'social', 'charm', 'elegant'],
   food: ['focus', 'heal'],
   test: ['safe', 'surprise'],
   beforeafter: ['focus', 'money'],
   roomtour: ['heal', 'flex'],
-  cinematic: ['flex', 'nostalgia'],
+  cinematic: ['flex', 'nostalgia', 'charm', 'mystery'],
   pet: ['cute', 'heal'],
   travel: ['heal', 'flex'],
   tutorial: ['focus', 'money'],
@@ -436,7 +607,22 @@ const FORMAT_EMOTION = {
   twist: ['surprise', 'heal'],
   festival: ['ritual', 'surprise'],
   stack: ['money', 'social'],
-  myth: ['safe', 'focus']
+  myth: ['safe', 'focus'],
+  problem: ['safe', 'surprise'],
+  skeptic: ['safe', 'surprise'],
+  unbox: ['surprise', 'cute'],
+  versus: ['focus', 'money'],
+  routine: ['heal', 'focus'],
+  receipt: ['money', 'safe'],
+  fiveways: ['surprise', 'money'],
+  teardown: ['focus', 'safe'],
+  blind: ['surprise', 'social'],
+  stopmotion: ['cute', 'crazy'],
+  asmr: ['focus', 'heal'],
+  factory: ['safe', 'money'],
+  reply: ['safe', 'social'],
+  budget: ['money', 'focus'],
+  shield: ['safe', 'surprise'],
 };
 
 // 视觉钩子也要跟形态合拍：电影感广告给「极近质感/点亮一瞬」，堆量给「堆量暴击」，
@@ -461,7 +647,22 @@ const FORMAT_VHOOK = {
   twist: ['before', 'burst'],
   festival: ['ritual', 'point'],
   stack: ['stack', 'macro'],
-  myth: ['split', 'before']
+  myth: ['split', 'before'],
+  problem: ['before', 'handonly'],
+  skeptic: ['handonly', 'macro'],
+  unbox: ['macro', 'push'],
+  versus: ['split', 'before'],
+  routine: ['human', 'point'],
+  receipt: ['stack', 'macro'],
+  fiveways: ['burst', 'point'],
+  teardown: ['macro', 'split'],
+  blind: ['before', 'split'],
+  stopmotion: ['absurd', 'loop3'],
+  asmr: ['macro', 'squish'],
+  factory: ['macro', 'human'],
+  reply: ['handonly', 'human'],
+  budget: ['stack', 'split'],
+  shield: ['burst', 'macro'],
 };
 
 const FORMAT_TREND = {
@@ -484,7 +685,22 @@ const FORMAT_TREND = {
   twist: ['counter', 'identity'],
   festival: ['timeslip', 'overpolite'],
   stack: ['everything', 'scale'],
-  myth: ['counter', 'mimic']
+  myth: ['counter', 'mimic'],
+  problem: ['counter', 'workplace'],
+  skeptic: ['counter', 'deadpan'],
+  unbox: ['counter', 'timeslip'],
+  versus: ['counter', 'scale'],
+  routine: ['timeslip', 'identity'],
+  receipt: ['counter', 'timeslip'],
+  fiveways: ['everything', 'counter'],
+  teardown: ['counter', 'scale'],
+  blind: ['counter', 'mimic'],
+  stopmotion: ['loop', 'personify'],
+  asmr: ['deadpan', 'personify'],
+  factory: ['counter', 'workplace'],
+  reply: ['counter', 'mimic'],
+  budget: ['counter', 'scale'],
+  shield: ['counter', 'workplace'],
 };
 
 // 与形态天然冲突的梗型：强拧在一起会让画面变成两套逻辑
@@ -495,7 +711,11 @@ const FORMAT_TREND_AVOID = {
   myth: ['loop', 'everything'],
   festival: ['loop', 'caption'],
   travel: ['workplace'],
-  ootd: ['personify']
+  ootd: ['personify'],
+  stopmotion: ['workplace', 'mimic'],
+  asmr: ['everything', 'mimic'],
+  factory: ['loop', 'personify'],
+  budget: ['loop', 'deadpan'],
 };
 
 function affinityOf(format, key) {
@@ -505,7 +725,32 @@ function affinityOf(format, key) {
 }
 
 function pickEmotion(input, p, variant = 0, format = null) {
+  // 第 72 条：面具的调性就是「魅惑氛围」，不走卖点关键词打分 ——
+  // 否则「手工彩绘」会被优越感抢走、「羽毛」会被治愈抢走，又变回一条干净的展示片。
+  if (MASK.isMask(input)) {
+    const charm = EMOTIONS.find(e => e.key === 'charm');
+    if (charm) return charm;
+  }
+  // 第 73 条：场合层的情绪候选优先于关键词打分（舞会→魅惑/神秘/优雅，家宴→温暖…）。
+  // 手动指定了形态时听用户的（形态决定调性），这里只在自动/自由形态下生效。
+  const occ = p && p.occasion;
+  if (occ && occ.emotions && occ.emotions.length && (!input.formatKey || input.formatKey === 'free')) {
+    const list = occ.emotions.map(k => EMOTIONS.find(e => e.key === k)).filter(Boolean);
+    if (list.length) return list[(Math.abs(parseInt(variant, 10) || 0)) % list.length];
+  }
   const text = textOf(input, p);
+  // 第 73 条（06c §玩具 · 第 10 条断言）：慢回弹类偏 heal —— 看着它自己慢慢鼓回来是治愈，
+  // 用 crazy 的快节奏梗型会把它拍成发疯片。只在自动 / 自由形态下生效（手动选形态时听用户的）。
+  // 「软糯」单独出现多半在说吃的，必须同时有玩具/解压语境才算，避免把糯米糕判成治愈玩具。
+  if (!input.formatKey || input.formatKey === 'free') {
+    const nm = `${String(input.name || '')} ${String((p && p.name) || '')}`;
+    const softHit = /慢回弹|捏捏乐|squishy|糯叽叽/i.test(text)
+      || (/软糯/.test(nm) && /玩具|解压|捏|摆件|手办/.test(text));
+    if (softHit) {
+      const soft = EMOTIONS.find(e => e.key === 'heal');
+      if (soft) return soft;
+    }
+  }
   const aff = affinityOf(format, 'emotion');
   let best = null;
   for (const e of EMOTIONS) {
@@ -559,6 +804,7 @@ function pickTrend(input, p, emotion, variant = 0, format = null) {
       cute: ['personify', 'overpolite', 'deadpan'],
       surprise: ['deadpan', 'scale', 'counter'],
       nostalgia: ['timeslip', 'mimic', 'personify'],
+      charm: ['gaze', 'counter'],   // 第 72 条：面具走眼神叙事
       social: ['loop', 'everything', 'scale'],
       safe: ['counter', 'mimic', 'deadpan']
     }[emotion && emotion.key] || [];
@@ -566,28 +812,54 @@ function pickTrend(input, p, emotion, variant = 0, format = null) {
       const hit = hits.find(t => t.key === k);
       if (hit) return hit;
     }
-    return hits[0];
+    // 第 73 条：重抽（variant>0）时在可用梗型池里错峰轮换，
+    // 否则同一产品连跑三版会拿到同一个梗型，「换了一版」只是换了光。
+    const n = Math.abs(parseInt(variant, 10) || 0);
+    return hits[n % hits.length] || hits[0];
   }
   // 品类没覆盖到：允许「万物皆可」这种通用梗型
   const any = TRENDS.find(t => t.key === 'everything');
   return any || TRENDS[0];
 }
 
-function pickVHook(input, p, emotion, format = null) {
-  // 形态优先：第一镜的钩子必须和这条片子的镜头语言是一套
-  for (const k of (FORMAT_VHOOK[(format && format.key) || ''] || [])) {
-    const hit = VHOOKS.find(v => v.key === k);
-    if (hit) return hit;
+function pickVHook(input, p, emotion, format = null, variant = 0) {
+  // 第 72 条：面具固定用「眼神开场」，不跟着形态走 ——
+  // 电影感形态配的「极近质感」会写成绒毛 / 水珠 / 金属反光，和半张脸在暗处完全不是一件事。
+  if (MASK.isMask(input)) {
+    const g = VHOOKS.find(v => v.key === 'gazefirst');
+    if (g) return g;
   }
+  // 第 73 条（08 §四 第 ① 槽）：钩子按 variant 轮换，但**不许跳出「这条片子拍得出来」的范围**。
+  // 池子按优先级堆：形态指定 → 关键词命中 → 情绪兜底；去重后按 variant 取第 n 个。
+  // variant 0 取 pool[0]，与改造前完全一致（回归基线不动）。
+  const pool = [];
+  const push = (v) => { if (v && !pool.some(x => x.key === v.key)) pool.push(v); };
+  for (const k of (FORMAT_VHOOK[(format && format.key) || ''] || [])) push(VHOOKS.find(v => v.key === k));
   const text = textOf(input, p);
-  const cands = VHOOKS.filter(v => v.fit.test(text));
-  if (cands.length) return cands[0];
+  for (const v of VHOOKS.filter(x => x.fit.test(text))) push(v);
   const byEmotion = {
     crazy: 'absurd', rebel: 'absurd', ritual: 'ritual', flex: 'macro',
-    money: 'stack', focus: 'split', heal: 'squish', cute: 'handonly',
-    surprise: 'burst', nostalgia: 'macro', social: 'loop3', safe: 'burst'
+    money: 'stack', focus: 'split', heal: 'squish', cute: 'handonly', charm: 'handonly',
+    surprise: 'burst', nostalgia: 'macro', social: 'loop3', safe: 'burst',
+    elegant: 'macro', joy: 'loop3', warm: 'human', mystery: 'gazefirst'
   }[emotion && emotion.key];
-  return VHOOKS.find(v => v.key === byEmotion) || VHOOKS[0];
+  push(VHOOKS.find(v => v.key === byEmotion));
+  if (!pool.length) return VHOOKS[0];
+  // 同品类不同商品的起点错开，一批出片才不会五条同一个开场；同一件商品重跑恒定。
+  return pool[SEED.at(input, variant, pool.length, 1)];
+}
+
+/**
+ * 叙事角度（08 §四 第 ③ 槽）：锚点定池，池内按 variant 轮换。
+ * 锚点跟情绪走 —— 解决麻烦的情绪走痛点锚，其余走欲望锚。
+ */
+function pickAngle(input, p, emotion, variant = 0) {
+  const PAIN = ['heal', 'safe', 'focus', 'money'];
+  const anchorKey = PAIN.includes(emotion && emotion.key) ? 'pain' : 'desire';
+  const anchor = ANCHORS[anchorKey];
+  const list = anchor.pool.map(k => ANGLES.find(a => a.key === k)).filter(Boolean);
+  if (!list.length) return ANGLES[0];
+  return list[SEED.at(input, variant, list.length, 3)];
 }
 
 function pickRhythm(format, emotion) {
@@ -595,6 +867,10 @@ function pickRhythm(format, emotion) {
   const hits = RHYTHMS.filter(r => r.fit.includes(energy));
   if (!hits.length) return RHYTHMS[0];
   // 治愈/专注类不要「渐进加速」，其它都可以
+  // 第 72 条：魅惑氛围也是慢的 —— 走脉冲式（每 4-6 秒一个小高潮），不要一路加速到高潮。
+  if (emotion && emotion.key === 'charm') {
+    return RHYTHMS.find(r => r.key === 'pulse') || hits[0];
+  }
   if (emotion && (emotion.key === 'heal' || emotion.key === 'focus')) {
     const calm = hits.find(r => r.key === 'pulse') || hits[0];
     return calm;
@@ -625,18 +901,19 @@ function pickHookLine(input, p) {
 function styleOf(input = {}, p = {}, format = null) {
   const emotion = pickEmotion(input, p, input.variant, format);
   const trend = pickTrend(input, p, emotion, input.variant, format);
-  const vhook = pickVHook(input, p, emotion, format);
+  const vhook = pickVHook(input, p, emotion, format, input.variant);
+  const angle = pickAngle(input, p, emotion, input.variant);
   const rhythm = pickRhythm(format, emotion);
   const hook = pickHookLine(input, p);
   // 为什么是这套调性：优先用命中规则的说明；手动指定形态时，说清「形态决定调性」
   const text = textOf(input, p);
-  const rule = STYLE_RULES.find(r => r.re.test(text));
+  const rule = STYLE_RULES.find(r => (!r.gate || (r.gate === 'mask' && MASK.isMask(input))) && r.re.test(text));
   const manual = !!(format && (format.key === 'free' || (input && input.formatKey)));
   let reason = (rule && rule.why) || `这类商品的决策动机是「${emotion.want}」`;
   if (manual && format && format.name) {
     reason = `形态「${format.name}」决定了这条片子的调性走「${emotion.label}」——${emotion.want}`;
   }
-  return { emotion, trend, vhook, rhythm, hook, reason };
+  return { emotion, trend, vhook, rhythm, hook, reason, angle };
 }
 
 /** 提示词里的【内容调性】整段 */
@@ -649,6 +926,7 @@ function styleLines(style, ctx = {}) {
   L.push(`情绪怎么演出来：${style.emotion.act}`);
   L.push(`梗型怎么用：${style.trend.how}`);
   L.push(`落到画面：${style.trend.act}`);
+  if (style.angle) L.push(`叙事角度：${style.angle.label}——${style.angle.how}`);
   L.push(`前 1.6 秒的视觉钩子：${style.vhook.text}`);
   L.push(`节奏：${style.rhythm.label}——${style.rhythm.how}`);
   L.push(`声音：${style.emotion.sound}`);
@@ -674,7 +952,9 @@ function complianceLines() {
 }
 
 module.exports = {
+  EMOTION_BY_CAT,
   EMOTIONS, TRENDS, VHOOKS, HOOK_LINES, RHYTHMS, COMPLIANCE, STYLE_RULES,
-  pickEmotion, pickTrend, pickVHook, pickRhythm, pickHookLine,
+  ANCHORS, ANGLES,
+  pickEmotion, pickTrend, pickVHook, pickAngle, pickRhythm, pickHookLine,
   styleOf, styleLines, briefLines, complianceLines
 };

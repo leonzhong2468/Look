@@ -59,6 +59,21 @@
     return norm(s);
   };
 
+  // 侧栏 / 历史会话列表判定：这里的同名文字（会话标题、别人聊过的话题）不算页面内容
+  // 第 69 条 quotaMeter 要用；Look 原来没有这个函数，合并时必须一起带上。
+  const sideLike = el => {
+    let cur = el, i = 0;
+    while (cur && i++ < 5) {
+      const tag = String(cur.tagName || '').toUpperCase();
+      if (tag === 'NAV' || tag === 'ASIDE') return true;
+      const sig = String(cur.id || '') + ' ' + String(cur.className || '') + ' ' +
+        String((cur.getAttribute && cur.getAttribute('data-testid')) || '');
+      if (/sidebar|side-bar|side_panel|history|session-?list|chat-?list|conversation-?list|conversationList/i.test(sig)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
   // 可编辑区候选：可见 + 可点 + 够大（排除侧栏搜索框、隐藏副本）
   function editors() {
     return [...document.querySelectorAll('div[contenteditable="true"], [contenteditable="plaintext-only"], textarea')]
@@ -902,6 +917,90 @@
       // v18：横幅可能是系统提示块而不是「最后一条消息」，再整页看一眼
       try { if (this.quotaBanner().hit) return true; } catch (e) {}
       return false;
+    },
+    quotaMeter() {
+      const ctx = /额度|次数|剩余|还能|还可|可用/;
+      const out = { found: false, remaining: null, limit: null, sample: '', laidOut: false };
+      let laidOut = false, leftLimit = 0;
+      try {
+        laidOut = Number(innerWidth) > 200 && Number(innerHeight) > 200;
+        const c = this.composer();
+        if (c && c.w) leftLimit = (c.x - c.w / 2) - 60;
+        if (!leftLimit) laidOut = false;
+      } catch (e) { laidOut = false; }
+      out.laidOut = laidOut;
+
+      const inMsg = el => {
+        let cur = el, i = 0;
+        while (cur && i++ < 5) {
+          const tid = String((cur.getAttribute && cur.getAttribute('data-testid')) || '');
+          if (tid === 'send_message') return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      };
+
+      const parseNum = raw => {
+        const t = norm(raw);
+        if (!t || t.length > 100) return null;
+        let m = /(\d{1,3})\s*\/\s*(\d{1,3})\s*(?:次|条)/.exec(t);
+        if (m) return { remaining: Number(m[1]), limit: Number(m[2]) };
+        m = /剩余[^0-9]{0,8}(\d{1,3})\s*(?:次|条|个|张)/.exec(t);
+        if (m) return { remaining: Number(m[1]), limit: null };
+        m = /(?:还[能可]|可再|今日还可|还可)[^0-9]{0,8}(\d{1,3})\s*(?:次|条|个|张)/.exec(t);
+        if (m) return { remaining: Number(m[1]), limit: null };
+        m = /(?:额度|次数)[^0-9]{0,10}(\d{1,3})\s*(?:次|条|个|张)/.exec(t);
+        if (m) return { remaining: Number(m[1]), limit: null };
+        return null;
+      };
+
+      const take = (el, raw) => {
+        if (!el || out.found) return;
+        const t = norm(raw);
+        if (!t || !ctx.test(t)) return;
+        if (sideLike(el) || inMsg(el)) return;   // 侧栏标题 / 对话正文（可能是我们自己写的字）都不算
+        let r = null;
+        try { r = el.getBoundingClientRect(); } catch (e) { r = null; }
+        const boxed = !!(r && r.width > 2 && r.height > 2);
+        if (laidOut && boxed) {
+          if (r.bottom < 0 || r.top > innerHeight) return;
+          if (leftLimit && r.left < leftLimit) return;
+        } else if (laidOut && !boxed) {
+          return;
+        } else {
+          try {
+            const st = getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') return;
+          } catch (e) {}
+          if (!String(el.innerText || '').trim()) return;
+        }
+        const got = parseNum(t);
+        if (!got) return;
+        if (!Number.isFinite(got.remaining) || got.remaining < 0 || got.remaining > 999) return;
+        out.found = true;
+        out.remaining = got.remaining;
+        out.limit = Number.isFinite(got.limit) && got.limit > 0 ? got.limit : null;
+        out.sample = t.slice(0, 60);
+      };
+
+      try {
+        if (document.createTreeWalker && typeof NodeFilter !== 'undefined') {
+          const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          let n;
+          while ((n = w.nextNode()) && !out.found) {
+            const raw = String(n.nodeValue || '');
+            if (!raw || raw.length > 100) continue;
+            take(n.parentElement, raw);
+          }
+        } else if (document.querySelectorAll) {
+          [...document.querySelectorAll('div,span,p,section')].forEach(e => {
+            if (out.found) return;
+            take(e, String((e && e.innerText) || ''));
+          });
+        }
+      } catch (e) {}
+      if (!out.found) { out.remaining = null; out.limit = null; out.sample = ''; }
+      return out;
     },
 
     /**

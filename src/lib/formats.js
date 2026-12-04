@@ -16,6 +16,17 @@
 const productLib = require('./product');
 const WEAR = require('./wear');
 const FW = require('./footwear');
+// 第 72 条：面具 / 脸谱的「氛围 + 魅惑」专属路线（此前被 CAT_LOCK 锁成节日派对，
+// 提示词里全是灯串、松枝、礼物盒）。
+const MASK = require('./mask');
+// 第 64 条：「防油污」不是「油污」。形态打分前先把防护短语摘掉，
+// 否则围裙会被「油污」推进前后对比，拍成擦污渍的清洁片。
+const GUARD = require('./guard');
+// 第 73 条（08 §四 · 五槽变体）：五槽统一轮换种子
+const SEED = require('./seed');
+// 第 70 条：贴纸只有图案本体。判定 / 表面 / 约束措辞统一问 lib/sticker.js，
+// 这里只引用它的表，不另写一套正则（两套口径必然漂移）。
+const STK = require('./sticker');
 
 // ---------- 机位语言：按形态的能量档位给 8 个节拍配镜头 ----------
 const CAMERA_SETS = {
@@ -54,7 +65,40 @@ const CAMERA_SETS = {
   ]
 };
 
-// ---------- 14 种视频形态 ----------
+// ---------- 第 73 条：开场运镜候选池（只换第 1 镜）----------
+// 08 §四 的 ② 号槽写的是「开场运镜 · 与钩子联动轮换」，不是「把 8 镜运镜整条旋转」。
+// 旋转整条会出事：第 8 镜的「稳定定格」会被转到中间，第 1 镜可能变成「中景定格 0.8 秒」，
+// 景别递进（特写→中景→全景）也散架 —— 那是拿叙事结构换花样，不是去同质化。
+// 所以这里只给每个能量档一组「开场专用」机位，池内每一档都够近、够有劲，能接住钩子；
+// 第 2~8 镜一律沿用 CAMERA_SETS 原设计。
+const CAM_OPEN = {
+  fast: [
+    { shot: '极端特写', move: '0.3 秒快推到位' },
+    { shot: '微距', move: '怼到最近再一把拉开' },
+    { shot: '近景', move: '手持抢入，先晃一下再稳住' },
+    { shot: '特写', move: '从画面边缘甩进来，0.2 秒落定' },
+    { shot: '近景', move: '低机位快速上挑，商品从画外进来' },
+    { shot: '微距', move: '焦点先落在背景，再猛拉回商品' }
+  ],
+  handheld: [
+    { shot: '近景', move: '手持怼近，画面轻微晃' },
+    { shot: '近景', move: '跟着动作抬起来，边走边拍' },
+    { shot: '特写', move: '手机凑近，焦点慢半拍才对上' },
+    { shot: '近景', move: '从桌面抬起，画面短暂虚一下再实' },
+    { shot: '微距', move: '贴到最近，呼吸让画面轻轻起伏' },
+    { shot: '近景', move: '绕着它侧移半步，找一个更好的角度' }
+  ],
+  slow: [
+    { shot: '特写', move: '缓慢推近' },
+    { shot: '特写', move: '从暗处缓缓移进光里' },
+    { shot: '微距', move: '极慢地贴上去，焦点一点点收实' },
+    { shot: '近景', move: '固定机位，等它自己入画' },
+    { shot: '特写', move: '光先到、物体后到，慢慢显影' },
+    { shot: '近景', move: '缓慢升起，从局部带到整体' }
+  ]
+};
+
+// ---------- 视频形态表（基础 20 + 转化型 14 + 第 66/71 条新增）----------
 // acts：8 个节拍的画面动作（0-10% / 10-25% / 25-60% 三段 / 60-90% 两段 / 90-100%）
 // 占位符：{goods} {name} {sell1} {sell2} {sell3} {detail} {hand} {use} {end} {scene} {light} {cast} {size} {prop}
 const FORMATS = [
@@ -89,7 +133,7 @@ const FORMATS = [
     energy: 'handheld',
     voice: false,
     cats: ['digital', 'appliance', 'home', 'tool', 'car', 'office', 'sports'],
-    keywords: /通勤|上班|桌面|随身|车载|户外|一天|日常|pov|第一人称/i,
+    keywords: /通勤|上班|桌面|随身|车载|户外|第一人称|pov/i,
     why: '第一人称让观众"长在主角身上"，看到的全是自己会遇到的场景，功能演示天然有说服力',
     world: '真实居家 / 办公 / 车内空间；窗光为主，允许室内灯混色；手机或胸挂视角，画面随呼吸和脚步轻微起伏',
     reality: ['画面里要有生活杂物（杯子、线材、纸巾），不是样板间', '手会挡住一部分画面，拿取时有真实的遮挡', '环境音连续：脚步、开关、布料摩擦、电梯提示音', '偶尔会有一次构图失误（拍到天花板/桌面）再修正'],
@@ -98,7 +142,7 @@ const FORMATS = [
     acts: [
       '第一人称：手刚拿起 {goods}，镜头随手臂抬起，开场就是"我正在用它"，画面有真实的呼吸感晃动',
       '视线扫过真实空间（桌面 / 厨房 / 车里），{goods} 在手里，环境一眼看懂',
-      '低头看 {detail} 的细节，手指在画面里操作，指尖与商品的比例真实',
+      '低头看 {detail}，手指在画面里操作，指尖与商品的比例真实',
       '{hand}，动作从视线出发（伸手、按下、拧开），镜头跟着手走',
       '把 {goods} 用到真实任务上：{use}；第一人称能同时看清操作和结果',
       '连续做 2-3 个日常动作（起身、走动、放下），镜头自然晃动，环境音不断',
@@ -148,7 +192,7 @@ const FORMATS = [
     acts: [
       '冲突开场：主角被一个小麻烦困住（满地宠物毛 / 瓶盖拧不开 / 桌面乱到崩溃），表情真实，镜头怼近',
       '交代场景和人物关系（室友、家人或宠物入镜），{goods} 还没出现',
-      '有人把 {goods} 递过来，主角一脸怀疑地接过，翻看一下',
+      '有人把 {goods} 递过来 / 推到面前（大件就推到跟前），主角一脸怀疑地接下或打量一圈',
       '第一次使用：{hand}，动作有点笨，但问题当场解决了一半',
       '再来一次，这次熟练，{sell1} 通过结果直接看见；配角的表情从怀疑变成"给我也来一个"',
       '反转或笑点：配角抢过去自己用，或者宠物先占了位置；荒诞的点用一本正经的镜头拍',
@@ -389,13 +433,13 @@ const FORMATS = [
     ban: '不出现夸大功效的断言；不省略关键安全步骤；画面内无字幕（步骤靠动作和口播）',
     acts: [
       '直接给结果：成品先亮一下，配一句"三步就能搞定"',
-      '桌面俯拍，{goods} 与工具 / 材料排开，手入镜',
+      '{goods} 与这次要用的工具 / 材料摆在一起，手入镜（桌面物俯拍，穿戴物平视）',
       '第一步：{hand}，俯拍特写，动作慢而清楚',
       '第二步：{detail} 的关键点，手指点一下',
       '第三步：完成，{sell1} 的结果出现',
       '换一个人 / 换一个场景重复一次，证明可复制',
       '成品与 {goods} 同框，前后对比',
-      '俯拍定格 0.8 秒'
+      '俯拍定格 0.8 秒，手还停在成品旁边'
     ]
   },
 
@@ -560,41 +604,458 @@ const FORMATS = [
       '结论：不是没用，是用法不对；{sell1} 在这一刻落地',
       '{goods} 在结果旁边定格，画面稳定收住'
     ]
+  },
+  // ============================================================
+  //  第 63 条：转化型形态（2026-12 新增 14 种，20 → 34）
+  //  补的是「原来那 20 种拍法里缺的商业逻辑」：
+  //  痛点—解决、怀疑转化、开箱第一触感、公平对比、一天日常、复购证据、
+  //  一物多用、拆解看内部、盲测、定格动画、材质声音、源头工厂、回应质疑、算账。
+  //  来源：TikTok Shop / 抖音带货内容形式拆解（种草/测评/开箱/剧情/清单/工厂/图文），
+  //  以及 GitHub 上 ecommerce-video-skills 的钩子类型表（痛点提问/反差/结果先行/数字/
+  //  场景代入/错误示范/对比/第一人称安利/悬念 + 坦白/模式打断/对比锚点）。
+  //  新增形态一律 hookInActs:true —— 第 1 镜的文案本身就是钩子，别再叠加视觉钩子。
+  // ============================================================
+  {
+    key: 'problem',
+    hookInActs: true,
+    name: '痛点解决',
+    tag: '痛点版',
+    energy: 'handheld',
+    voice: true,
+    cats: ['home', 'kitchen', 'cleaning', 'appliance', 'digital', 'tool', 'car', 'beauty', 'health', 'pet', 'maternal', 'garden', 'office', 'sports'],
+    keywords: /麻烦|费劲|难用|不好用|总是|每次|头疼|崩溃|受不了|解决|痛点/i,
+    why: '先把用户每天真遇到的麻烦演出来，商品才有存在的理由；痛点越具体，转化越硬',
+    world: '真实生活现场（厨房台面 / 玄关 / 办公桌 / 浴室），自然光为主，允许杂乱和没收拾的东西',
+    reality: ['麻烦必须是真麻烦：水漫出来、线缠成一团、灰扑起来，不是演出来的', '第一次尝试仍然不顺利，人会有一次真实的停顿或叹气', '手会挡镜头，动作会笨一次', '环境音连续：水声、抽屉、脚步、布料摩擦'],
+    sound: '同期操作音 + 环境声 + 轻 BGM；无口播时靠动作音把麻烦说清楚',
+    soundNoVoice: '操作音 + 环境声 + 轻 BGM（无口播，麻烦本身要有声音）',
+    ban: '不演夸张到假的灾难片；不出现可读文字；不贬低具体竞品；不喊「家人们」「赶紧冲」',
+    acts: [
+      '第一帧就是麻烦本身：一只手正对付它（水溢出来 / 线缠死 / 灰扬起），画面里还没有商品',
+      '同一个动作再做一遍还是不行，人物停手，有一声真实的叹气',
+      '手停下，视线落到画面边缘的 {goods} 上，它第一次出现、不摆正',
+      '拿起来：{hand}，动作不急，像终于想到办法',
+      '用 {goods} 处理同一个麻烦：{use}，贴近看它起作用的那一下',
+      '结果同框：刚才的狼藉和现在这块干净的地方在一个画面里',
+      '{detail} 微距，说明为什么这次能解决，{sell1} 落地',
+      '收尾：{goods} 放回它该在的位置，麻烦不在了，画面停住'
+    ]
+  },
+  {
+    key: 'skeptic',
+    hookInActs: true,
+    name: '怀疑转化',
+    tag: '打脸版',
+    energy: 'handheld',
+    voice: true,
+    cats: ['beauty', 'health', 'cleaning', 'kitchen', 'tool', 'digital', 'appliance', 'home', 'car', 'sports'],
+    keywords: /不信|怀疑|以为|智商税|真的有用|回购|真香|踩雷/i,
+    why: '「我本来不信」是最强的可信度开场：先站到观众那一边，再被自己的证据推翻',
+    world: '桌面 / 沙发 / 浴室镜前，一个人对着镜头说话，光线普通，背景是真实居家',
+    reality: ['说话会停顿、会想词，不像背稿', '中间有一次自己都笑了或摇头', '拿到结果时表情是真的意外，不是演的', '手会出画、会调整手机位置'],
+    sound: '同期口播（自嘲、口语化）+ 环境声 + 极轻 BGM',
+    soundNoVoice: '环境声 + 操作音 + 极轻 BGM（无口播时用表情和动作完成怀疑→意外）',
+    ban: '不写「震惊」「绝了」这类夸张词；不摆拍惊喜脸；不承诺疗效；不出现可读文字',
+    acts: [
+      '第一帧：人物把 {goods} 往镜头外推了一下，开口就是「这个我本来是不信的」',
+      '说清为什么不信：给出一个具体的怀疑点（太便宜 / 看着像玩具 / 以前买过类似的）',
+      '转折：还是试了一次，{hand}，动作带点敷衍，不认真',
+      '第一次用：{use}，人物表情没变化，还在怀疑',
+      '出现第一个证据：{detail} 微距，某个具体的变化被看见',
+      '人物停下来，把东西重新看了一遍，语气变了',
+      '证据放大一次：同一条件下和旧方法并排，{sell1} 被画面证明，不靠说',
+      '收尾：人物把 {goods} 收回手里，只说了三个字「我错了」，画面停在他手上'
+    ]
+  },
+  {
+    key: 'unbox',
+    hookInActs: true,
+    name: '开箱第一触感',
+    tag: '开箱版',
+    energy: 'handheld',
+    voice: true,
+    cats: ['digital', 'toy', 'gift', 'beauty', 'book', 'jewelry', 'office', 'stress', 'apparel', 'eyewear', 'liquor'],
+    keywords: /开箱|刚收到|新到|第一眼|包装|礼盒|包裹|快递/i,
+    why: '开箱卖的是「第一次碰到它」的真实反应：撕膜的声音、第一眼的质感，比参数更让人想拥有',
+    world: '桌面俯拍 + 侧面近景，一盏柔光，背景干净但旁边有生活物件',
+    reality: ['包装有真实折痕和胶带，不是道具组摆的', '拆的时候会卡一下，第一下没拆开', '手指会挡住一部分画面', '纸屑、塑封、内衬都是真的'],
+    sound: '撕膜、纸盒摩擦、塑料弹开的真实音效 + 极轻 BGM',
+    soundNoVoice: '撕膜 / 纸盒摩擦 / 卡扣弹开的真实音效 + 极轻 BGM（无口播）',
+    ban: '不出现品牌可读文字（包装上的字用角度和虚化避开）；不摆拍惊喜脸；不堆一桌配件假装很多',
+    acts: [
+      '第一帧：{goods} 的包装完整放在桌面上，一只手入画，指尖先敲了两下盒子',
+      '撕开封口：真实的撕裂声，塑封被拉开，动作有点笨，纸屑留在桌上',
+      '打开盒盖，第一眼只看到 {goods} 的一角，镜头压近，光扫过表面',
+      '拿出来：{hand}，第一次上手，重量让手腕轻微一沉',
+      '翻到背面看 {detail}，手指沿着接缝 / 纹理走一遍',
+      '组装 / 开机 / 展开：{use} 的第一步，卡扣「咔」一声到位',
+      '放到真实位置用一下，第一次的效果被看见，{sell1} 不用嘴说',
+      '收尾：包装被推到画面外，{goods} 独自留在桌面，定格'
+    ]
+  },
+  {
+    key: 'versus',
+    hookInActs: true,
+    name: '公平对比',
+    tag: '对比版',
+    energy: 'fast',
+    voice: true,
+    cats: ['cleaning', 'kitchen', 'tool', 'digital', 'appliance', 'car', 'home', 'beauty', 'health', 'sports'],
+    keywords: /对比|比一比|普通款|以前用|换了|替代|同价位|左边|右边/i,
+    why: '观众最想知道「和我现在用的有什么不一样」，左右同框一次说清，比单夸有说服力',
+    world: '桌面 / 台面，左右两个位置对称布光，同一个背景、同一个机位',
+    reality: ['两边的条件必须真的一样：同量、同时长、同角度', '旧物有真实使用痕迹（发黄、变形、缺口）', '结果不修饰，输的那一半也留着', '手会在两边来回，偶尔碰倒东西'],
+    sound: '操作音 + 环境声 + 轻 BGM，可少量口播',
+    soundNoVoice: '操作音 + 环境声 + 轻 BGM（无口播，靠同框结果说话）',
+    ban: '不点名竞品品牌；不给旧物贴侮辱性标签；不剪掉对自己不利的一半；不出现可读文字',
+    acts: [
+      '第一帧：左右同框，左边是旧物 / 普通款，右边是 {goods}，同一条件下摆好',
+      '手给两边同样的输入（同量的水 / 同样的脏污 / 同样的重量），镜头不动',
+      '左边先做：{use} 在旧物上，结果一般，不美化',
+      '右边同一个动作：{use} 在 {goods} 上，机位、距离、时长都不变',
+      '两个结果同框推近，差别一眼可见；{detail} 各给一个微距',
+      '再加一个更极端的条件，两边同时来一次（公平，但更狠）',
+      '第二个结果同框，{sell1} 由画面自己说，不加形容词',
+      '收尾：右边单独留在画面里，左边被推出画外，定格'
+    ]
+  },
+  {
+    key: 'routine',
+    hookInActs: true,
+    name: '一天日常',
+    tag: '日常版',
+    energy: 'handheld',
+    voice: false,
+    cats: ['beauty', 'maternal', 'health', 'office', 'home', 'pet', 'apparel', 'kitchen', 'sports', 'textile'],
+    keywords: /每天|一天|日常|早晚|习惯|坚持|通勤|作息/i,
+    why: '产品放进一天的流程里，观众看到的不是广告，是「我也可以这样过」',
+    world: '家里几个固定角落（床边 / 洗漱台 / 厨房 / 玄关 / 书桌），光线随时间从早到晚变化',
+    reality: ['头发是乱的、睡衣没换、台面有昨晚的杯子', '动作是真实赶时间的，不是摆拍', '同一件商品在不同光线下颜色会变', '环境音连续：闹钟、水声、拖鞋、柜门'],
+    sound: '环境声为主（闹钟 / 水声 / 拖鞋 / 开柜门 / 钥匙）+ 轻 BGM，无口播',
+    ban: '不做「精致博主」式完美布景；不摆拍；不出现可读文字（时钟、手机屏虚化）',
+    acts: [
+      '第一帧：早上，手从被子里伸出来按掉闹钟，{goods} 就在床头，光很暗',
+      '洗漱台：还带着困意，{hand}，第一次用它，镜子里只有半个身子',
+      '厨房 / 餐桌：{use}，一边做一边看时间，动作很快',
+      '出门前：把它放进包里 / 挂上 / 戴上，玄关的镜子照到一半',
+      '换个场景再用一次（工位 / 车里 / 路上），光和早上完全不同',
+      '傍晚回家：把它放回原位，同一个角落，天已经暗了',
+      '夜里只开一盏灯，{detail} 在暖光下，{sell1} 被这一整天的使用证明',
+      '收尾：灯关掉，{goods} 的位置留下一小块反光，画面停住'
+    ]
+  },
+  {
+    key: 'receipt',
+    hookInActs: true,
+    name: '复购证据',
+    tag: '证据版',
+    energy: 'handheld',
+    voice: true,
+    cats: ['health', 'beauty', 'cleaning', 'food', 'maternal', 'kitchen', 'home', 'pet', 'textile'],
+    keywords: /回购|空瓶|复购|第二次买|用了.*年|老用户|一直在用/i,
+    why: '看得见的「用了很久 / 买了很多次」比任何形容词都硬，观众信的是痕迹不是口号',
+    world: '桌面 / 抽屉 / 柜子，真实的家，东西摆得有点乱',
+    reality: ['空瓶有挤压痕、标签磨掉一角', '最旧的那只已经变色、变形', '手指甲不一定干净', '抽屉滑轨有声音，推回去会卡一下'],
+    sound: '瓶罐碰撞、抽屉滑动、纸盒摩擦 + 轻 BGM，可少量口播',
+    soundNoVoice: '瓶罐碰撞 / 抽屉滑动 / 纸盒摩擦 + 轻 BGM（无口播，数量就是话）',
+    ban: '不出现订单截图 / 价格 / 销量数字（画面不出可读文字）；不说「全网第一」；不伪造使用时长',
+    acts: [
+      '第一帧：一只手把抽屉拉开，里面是一堆用过的空瓶 / 旧件，{goods} 的最新一只在最上面',
+      '把空的排开：三四个空瓶并排，标签都磨花了，数量本身就是证据',
+      '拿起最旧的那只，{detail} 微距，磨损、变色、缺口被看清',
+      '打开新的 {goods}，{hand}，新旧并排同框',
+      '用一次：{use}，动作熟练到不用看，说明用过很多次',
+      '把它放回抽屉里固定的那个位置，旁边就是留下的空瓶',
+      '手在空瓶上一只只数过去，{sell1} 由这个动作说完',
+      '收尾：抽屉推回去，画面停在新旧并排的最后一帧'
+    ]
+  },
+  {
+    key: 'fiveways',
+    hookInActs: true,
+    name: '一物多用',
+    tag: '清单版',
+    energy: 'fast',
+    voice: false,
+    cats: ['kitchen', 'tool', 'home', 'office', 'maternal', 'garden', 'car', 'textile', 'sports'],
+    keywords: /多用|还能|一物|三种|五种|除了|也可以|一物多用/i,
+    why: '「还能这么用」是最容易被收藏的内容；一个商品给出五种用法，价值感立刻翻倍',
+    world: '同一间屋子的几个角落，或一张桌子上的几个场景，光线统一',
+    reality: ['每次切换都有真实的搬动动作，不是瞬移', '有一个用法是「歪用」但真的可行', '不追求完美构图，手会挡一下', '切换之间有一点点时间流逝感'],
+    sound: '快切音效 + 环境声 + 有节奏的 BGM，无口播',
+    ban: '不编造产品做不到的用法；不出现可读文字；五个用法必须有真实差异，不是换个角度重拍',
+    acts: [
+      '第一帧：{goods} 在画面正中，一只手伸进来把它拿起来，镜头跟着抬手',
+      '用法一：{use}，一个干脆的动作，两秒内完成',
+      '用法二：换到另一个位置，同一个商品，完全不同的动作',
+      '用法三：{detail} 微距切入，这一招靠细节取胜',
+      '用法四：拿到第三个场景，动作更快，画面开始有节奏',
+      '用法五：最后一个是最意外的那个，先给结果再给动作',
+      '五个场景快切回顾（每格 0.4 秒），{sell1} 在最后一格落下',
+      '收尾：{goods} 回到画面正中，和第一帧同一个位置，定格'
+    ]
+  },
+  {
+    key: 'teardown',
+    hookInActs: true,
+    name: '拆解看内部',
+    tag: '拆解版',
+    energy: 'fast',
+    voice: true,
+    cats: ['digital', 'tool', 'appliance', 'car', 'sports', 'home', 'health'],
+    keywords: /拆|结构|材质|做工|内部|零件|电机|骨架|用料/i,
+    why: '敢把东西拆开给人看，本身就是质量声明；结构比参数更能说服懂行的人',
+    world: '工作台，硬光从侧面打，桌面有工具和拆下来的零件',
+    reality: ['螺丝会滑牙、卡扣会崩一下', '手上有油，指纹留在金属上', '拆下来的件按顺序摆，不摆成标本', '工具会滚一下，被手按住'],
+    sound: '金属工具声、卡扣弹开、螺丝落桌 + 无 BGM 或极轻低频',
+    soundNoVoice: '工具声 / 卡扣弹开 / 螺丝落桌 + 极轻低频（无口播，结构自己说话）',
+    ban: '不假装「独家工艺」；不贬低竞品；不出现可读文字；拆完必须装回去',
+    acts: [
+      '第一帧：{goods} 被翻到背面，起子抵在第一颗螺丝上，画面先给工具和螺丝的特写',
+      '拆第一颗：真实的阻力，手腕用力，螺丝「嗒」一声松开',
+      '外壳分开：{detail} 微距，里面的结构第一次露出来，光扫过',
+      '手指点过关键结构（密封圈 / 骨架 / 电机 / 走线），每点一次镜头跟一次',
+      '拿出核心件单独看：厚度、材质、接缝，和手指做比例',
+      '装回去：{hand}，对准、压紧，卡扣「咔」一声',
+      '装好后立刻用一次：{use}，{sell1} 由「拆过还敢用」这件事证明',
+      '收尾：工具被推开，{goods} 完整地立在台面上，定格'
+    ]
+  },
+  {
+    key: 'blind',
+    hookInActs: true,
+    name: '遮标盲测',
+    tag: '盲测版',
+    energy: 'handheld',
+    voice: true,
+    cats: ['beauty', 'food', 'drinkware', 'cleaning', 'pet', 'kitchen', 'health', 'textile'],
+    keywords: /盲测|猜|遮|不看牌子|闭眼|哪只|哪个好/i,
+    why: '遮掉牌子再比，观众会自己得出「贵的不一定好」的结论，这个结论比广告可信十倍',
+    world: '桌面，两个一样的容器 / 遮盖物，光线均匀，背景极简',
+    reality: ['遮盖物是临时找的（纸套 / 胶带 / 布），不精致', '揭晓时手会犹豫一下', '两次测试之间会有真实的停顿', '镜头偶尔没对准，重新对一次'],
+    sound: '环境声 + 轻 BGM，少量口播；揭晓时有一声真实反应',
+    soundNoVoice: '环境声 + 轻 BGM（无口播，靠手和表情完成盲测）',
+    ban: '不出现品牌可读文字（遮盖必须彻底）；不剪掉自己输的那一项；不暗示「专业机构检测」',
+    acts: [
+      '第一帧：两只一模一样的东西并排，标签被人用手挡住 / 贴上胶带，只露出形状',
+      '打乱顺序：手在两只之间换来换去，最后停住，观众也不知道哪只是哪只',
+      '第一项测试：同样的动作作用在两边，结果并排',
+      '第二项测试：换成触感 / 声音 / 重量，闭眼摸，表情先于结论',
+      '第三项测试：{use} 的真实任务，两边各做一次',
+      '揭晓：手把遮盖物揭开，{goods} 正是刚才被选中的那只',
+      '{detail} 微距，说明它赢在哪，{sell1} 落地',
+      '收尾：两只并排，输的那只被推到画外，定格在赢的那只上'
+    ]
+  },
+  {
+    key: 'stopmotion',
+    hookInActs: true,
+    name: '定格动画',
+    tag: '定格版',
+    energy: 'slow',
+    voice: false,
+    cats: ['toy', 'office', 'gift', 'food', 'stress', 'jewelry', 'book'],
+    keywords: /摆件|手办|模型|可爱|定格|趣味|小玩意/i,
+    why: '逐帧动起来的东西会让人先看完再问是什么；视觉奇观是唯一不需要解释的钩子',
+    world: '纯色桌面 / 纸背景，硬光，机位固定，所有动作靠逐帧挪动完成',
+    reality: ['每帧之间有轻微的位移不匀（定格的手感）', '用到真实道具，不是纯 CG', '影子会晃，光会有细微变化', '有一两帧穿帮，保留'],
+    sound: '逐帧的「嗒嗒」节奏音 + 材质音 + 轻 BGM，无口播',
+    ban: '不出现可读文字；不做 CG 感的流体 / 爆炸；商品外观每一帧必须一致，不能变形',
+    acts: [
+      '第一帧：{goods} 静止在纯色背景正中，画面像一个被按下暂停的世界',
+      '它自己「走」了一步：逐帧位移，影子跟着动，节奏一顿一顿',
+      '第二个 {goods} 从画面边缘「滑」进来，两个并排，像有生命',
+      '它们开始「做事」：{detail} 被逐帧拆开 / 展开 / 堆叠，形成一个小奇观',
+      '一堆 {goods} 逐帧堆成一个小形状（塔 / 心 / 台阶），数量感在动',
+      '一只手突然入画，把它们推倒，逐帧散开',
+      '手把其中一个拿起来，{sell1} 在真实的使用动作里出现（唯一一段实拍）',
+      '收尾：画面回到第一帧的构图，{goods} 静止在原位，定格'
+    ]
+  },
+  {
+    key: 'asmr',
+    hookInActs: true,
+    name: '材质声音',
+    tag: 'ASMR 版',
+    energy: 'slow',
+    voice: false,
+    cats: ['digital', 'tool', 'apparel', 'textile', 'jewelry', 'eyewear', 'home', 'kitchen', 'car'],
+    keywords: /声音|质感|手感|材质|静音|顺滑|阻尼|做工/i,
+    why: '声音先到、画面后到，观众会为了听清楚而停下来；材质的真实感靠听觉建立',
+    world: '极简背景，一盏侧光，微距为主，画面几乎不动',
+    reality: ['有环境底噪（远处车声 / 冰箱嗡鸣），不是静音棚', '手指有指纹和细纹', '有一次声音不理想会重做', '光会在金属上晃一下'],
+    sound: '全片以真实材质音为主（摩擦 / 扣合 / 拉伸 / 金属回弹），无 BGM 或极轻，无人声',
+    ban: '不出现可读文字；不做出产品发不出的声音；不叠加夸张音效',
+    acts: [
+      '第一帧：极近的 {detail}，画面几乎静止，先只有一点环境底噪',
+      '手指慢慢划过表面，第一声摩擦音起来，画面跟着手指走',
+      '扣合 / 按压：卡扣「咔」、按键「嗒」、磁吸「哒」，每一声配一个微距',
+      '拉伸 / 弯折 / 揉捏：材质在力下的形变被看清，声音连续',
+      '金属件相碰 / 回弹，余音在画面里留着',
+      '整体拿起来转半圈，{hand}，声音从一边移到另一边',
+      '放回桌面「咚」的一声，{sell1} 靠这一声落地',
+      '收尾：画面停在 {detail} 上，最后一点余音消失，定格'
+    ]
+  },
+  {
+    key: 'factory',
+    hookInActs: true,
+    name: '源头工厂',
+    tag: '工厂版',
+    energy: 'handheld',
+    voice: false,
+    cats: ['gift', 'book', 'toy', 'apparel', 'textile', 'home', 'tool', 'office', 'food'],
+    keywords: /工厂|源头|产地|车间|直发|出厂|自有|产业带/i,
+    why: '车间和打包台是最硬的信任状：看得见怎么做出来的，就不怕是三无产品',
+    world: '车间 / 仓库 / 打包台，顶灯偏冷，背景有货架、纸箱、机器',
+    reality: ['台面有灰尘和胶带屑', '工人手上戴着磨损的手套', '机器有真实噪音和震动', '有一件成品被随手放歪'],
+    sound: '机器运转、胶带撕拉、纸箱落堆 + 无 BGM 或工业感低频',
+    ban: '不出现可读文字（单据 / 标签虚化）；不摆拍「领导视察」；不宣称认证资质；不出现工牌姓名',
+    acts: [
+      '第一帧：流水线上 {goods} 一件件过来，机器还在动，画面有真实的工业噪点',
+      '一只手把它从线上拿下来，翻过来看 {detail}，指腹擦过表面',
+      '组装 / 质检动作：对准、压紧、照一下，快而熟',
+      '转到打包台：{goods} 被放进内衬，纸盒合上，胶带「唰」地拉过',
+      '一摞成品被码起来，数量在画面里堆高',
+      '单据被贴上（字面朝下 / 虚化），箱子被推上传送带',
+      '镜头回到手里的那一件，{use} 用一次，{sell1} 在真实使用里落地',
+      '收尾：{goods} 放在成品堆最上面，背景还在运转，定格'
+    ]
+  },
+  {
+    key: 'reply',
+    hookInActs: true,
+    name: '回应质疑',
+    tag: '回应版',
+    energy: 'handheld',
+    voice: true,
+    cats: ['beauty', 'health', 'cleaning', 'digital', 'home', 'kitchen', 'tool', 'appliance', 'car', 'pet'],
+    keywords: /有人问|评论|质疑|是不是|真的吗|到底|私信/i,
+    why: '把最刺人的那条质疑摆到台面上正面回答，等于替所有犹豫的人问了一遍',
+    world: '桌面正面机位，人物半身，背景是真实的家 / 工位',
+    reality: ['读问题时停顿一下，像在回忆原话', '被问到痛处会皱眉', '回答不上来的部分坦白说不知道', '身体会前倾、会后仰，不是定住不动'],
+    sound: '同期口播（语速正常、不喊）+ 操作音 + 极轻 BGM',
+    soundNoVoice: '操作音 + 环境声 + 极轻 BGM（无口播，用演示正面回答）',
+    ban: '不伪造评论内容；不人身攻击；不回避问题；不出现可读文字（评论用口述，不上截图）',
+    acts: [
+      '第一帧：人物正对镜头，第一句话就是「有人问我，{goods} 是不是智商税」',
+      '把质疑完整复述一遍，不美化，说到最刺的那句时停半秒',
+      '不辩解，先做：{hand}，把东西拿到镜头前',
+      '正面回答第一点：{use}，用动作演示，不给形容词',
+      '遇到确实做不到的，坦白承认（「这个它确实不行」），可信度反而上来',
+      '{detail} 微距，把能做到的那部分放大给人看',
+      '给出适用人群：什么人该买、什么人不该买，{sell1} 放在「该买」那一边',
+      '收尾：人物把 {goods} 放下，说一句「就这些」，画面停住'
+    ]
+  },
+  {
+    key: 'budget',
+    hookInActs: true,
+    name: '算账性价比',
+    tag: '算账版',
+    energy: 'fast',
+    voice: true,
+    cats: ['appliance', 'tool', 'health', 'food', 'cleaning', 'kitchen', 'digital', 'home', 'sports'],
+    keywords: /划算|性价比|平均|耐用|省|成本|一天.*钱|用很久/i,
+    why: '把价格拆成「每天多少钱」，贵不贵立刻变成一个可以算的问题，而不是感觉',
+    world: '桌面，一张纸 / 一块板（不写字，用实物代替数字），光均匀',
+    reality: ['真的在数东西（硬币 / 豆子 / 纸片）', '数到一半会重数', '手写 / 摆放的动作笨一点', '实物会滚落一两颗'],
+    sound: '物件落桌的「嗒嗒」声 + 口播 + 极轻 BGM',
+    soundNoVoice: '物件落桌的「嗒嗒」声 + 极轻 BGM（无口播，靠两堆实物的比例说话）',
+    ban: '不编造价格和用量；不出现可读数字（用实物堆代替）；不说「最划算」；不对比具体品牌',
+    acts: [
+      '第一帧：{goods} 放在桌上，旁边是一小堆实物（硬币 / 豆子），手先抓了一把',
+      '把「一次性的花费」换成实物摆开，一小堆摆在左边，视觉上有分量',
+      '把 {goods} 能用到的次数用实物一颗颗摆出来，摆满一整片桌面',
+      '两边同框：左边一小堆，右边一大片，差距不用说话',
+      '手把右边那片推到 {goods} 旁边，{sell1} 落在这个比例上',
+      '真实用一次：{use}，证明「一次」是真的，不是纸上算的',
+      '{detail} 微距，说明为什么它能撑这么多次',
+      '收尾：实物被扫回手心，{goods} 留在桌上，定格'
+    ]
+  },
+  // ===== 第 64 条：防护实测 =====
+  // 围裙 / 袖套 / 防尘罩 / 防水垫 / 桌布 / 浴帘 / 沙发套 这类商品的卖点是「挡住」，
+  // 不是「清洁」，也不是「上身好看」。以前它们要么被「油污」推进前后对比（拍成擦污渍），
+  // 要么被推成教程（桌面俯拍，围裙根本不在桌上），两种都错。
+  // 这条只回答一个问题：脏东西泼上去，里面到底脏没脏。
+  {
+    key: 'shield',
+    hookInActs: true,
+    // 8 拍是「外观 → 系上 → 干活 → 验证」的技能序列，卖点镜不在这个位置上，
+    // 不能被「证据句」顶掉（第 64 条）
+    noProofLands: true,
+    name: '防护实测',
+    tag: '泼溅版',
+    energy: 'fast',
+    voice: true,
+    cats: ['kitchen', 'home', 'textile', 'apparel', 'cleaning', 'garden', 'maternal', 'car', 'pet'],
+    keywords: /围裙|袖套|护袖|防尘罩|防尘套|防水垫|防油贴|桌布|浴帘|沙发套|椅套|车衣|围兜|防水袋|挡灰/,
+    why: '把「挡住」变成一次看得见的泼溅：脏东西留在外面、里面还是干净的，比说十句防水都管用',
+    world: '真实劳作现场（灶台 / 水槽 / 打扫到一半的客厅 / 阳台），自然光，台面有真实的使用痕迹',
+    reality: [
+      '泼上去的是真的油 / 水 / 面粉 / 灰，不是抹了做效果',
+      '前片上会留痕，不是一抹就全新',
+      '里面的衣服 / 桌面确实是干净的，不是另一个机位补拍',
+      '动作有笨拙的地方，不像广告'
+    ],
+    sound: '泼溅声、布料摩擦声、水声，加一句短口播',
+    soundNoVoice: '泼溅声、布料摩擦声、水声，不加口播',
+    ban: '不夸大（不说「永不脏」「永久防水」）；不拍引人不适的脏污；不出现可读文字；不贬低其它产品',
+    acts: [
+      '第一帧：人已经穿着它 / 已经铺好它，一勺脏东西（油 / 水 / 面糊 / 灰）直接泼撒上去，脏东西还挂在表面往下走',
+      '镜头拉开半步看清这是在哪干活：灶台 / 水槽 / 打扫到一半的客厅，手上的活还没停',
+      '站直看外观：正面、侧面各半秒，前片的版型、图案、口袋、颈带宽度一次看清',
+      '系法 / 铺法近景：颈带套过头，两条腰带只从身后绕过去、在后腰打结（结和带尾都留在背后，腹部正面看不到带子），前片从胸口往下拉平（铺的就说怎么铺平、四角怎么压住）',
+      '回到干活：{use}，脏东西朝它飞过来，全被接住',
+      '翻开验证：里面贴着的白纸巾 / 里面的衣服是干净的，和前片上的痕迹同框',
+      '冲一下、抹布一抹，表面的痕迹掉了，{sell1} 在这一下成立',
+      '取下挂回墙钩 / 叠起收好，定格 0.8 秒'
+    ]
   }
 ];
 
 // 品类 → 形态优先级（分数相同或品类没覆盖时用它兜底）
 const CAT_ORDER = {
-  apparel: ['ootd', 'street', 'travel', 'skit'],
-  beauty: ['ugc', 'interview', 'beforeafter', 'cinematic'],
-  food: ['food', 'tutorial', 'interview', 'street'],
-  drinkware: ['pov', 'roomtour', 'ugc', 'test'],
-  kitchen: ['food', 'tutorial', 'beforeafter', 'ugc'],
-  home: ['roomtour', 'beforeafter', 'skit', 'pov'],
-  appliance: ['pov', 'test', 'beforeafter', 'roomtour'],
-  digital: ['pov', 'street', 'ugc', 'test'],
-  tool: ['test', 'tutorial', 'skit', 'pov'],
-  sports: ['travel', 'test', 'pov', 'street'],
-  pet: ['pet', 'skit', 'ugc', 'roomtour'],
-  jewelry: ['cinematic', 'ootd', 'street', 'interview'],
-  eyewear: ['street', 'ootd', 'cinematic', 'interview'],
-  maternal: ['skit', 'pov', 'roomtour', 'ugc'],
-  toy: ['skit', 'pet', 'tutorial', 'street'],
-  health: ['ugc', 'beforeafter', 'tutorial', 'pov'],
-  garden: ['beforeafter', 'roomtour', 'tutorial', 'test'],
-  office: ['pov', 'tutorial', 'street', 'roomtour'],
-  car: ['pov', 'test', 'street', 'cinematic'],
-  gift: ['festival', 'stack', 'cinematic', 'skit'],
-  // ===== 第 39 条新增门类：每个品类先定「最出单的形态」，再看分数微调 =====
-  stress: ['abstract', 'test', 'ugc', 'pov'],
-  festival: ['festival', 'cinematic', 'skit', 'ootd'],
-  cleaning: ['beforeafter', 'test', 'tutorial', 'ugc'],
-  textile: ['roomtour', 'beforeafter', 'cinematic', 'pov'],
-  liquor: ['cinematic', 'interview', 'food', 'ugc'],
-  book: ['tutorial', 'interview', 'cinematic', 'roomtour'],
-  // 兜底：认不出品类时**绝不能用街拍漫游**——「压蒜器 / 量勺 / 打蛋器」被推成街头漫步就是荒谬。
-  // 这里只用「商品本身怎么拍都成立」的四种：手持实测 / 第一人称 / 教程三步 / 电影感广告。
-  default: ['ugc', 'pov', 'tutorial', 'cinematic']
+  apparel: ['ootd', 'street', 'travel', 'skit', 'routine', 'factory', 'shield'],
+  beauty: ['ugc', 'interview', 'beforeafter', 'cinematic', 'receipt', 'reply'],
+  food: ['food', 'tutorial', 'interview', 'street', 'blind', 'stopmotion'],
+  drinkware: ['pov', 'roomtour', 'ugc', 'test', 'skeptic', 'blind'],
+  kitchen: ['food', 'tutorial', 'beforeafter', 'ugc', 'fiveways', 'problem', 'shield'],
+  home: ['roomtour', 'beforeafter', 'skit', 'pov', 'problem', 'fiveways', 'twist', 'shield'],
+  appliance: ['pov', 'test', 'beforeafter', 'roomtour', 'budget', 'teardown'],
+  // 第 73 条（06c §数码）：street 原来排第 2 —— 数据线、充电宝、键盘被街拍形态接走就是荒谬片。
+  // street 撤出品类序，耳机类想走街拍靠卖点关键词（「出街 / 通勤」）顶上来，不靠品类序。
+  digital: ['pov', 'ugc', 'test', 'tutorial', 'unbox', 'teardown'],
+  tool: ['test', 'tutorial', 'skit', 'pov', 'teardown', 'fiveways'],
+  sports: ['travel', 'test', 'pov', 'street', 'routine', 'asmr'],
+  pet: ['pet', 'skit', 'ugc', 'roomtour', 'routine', 'problem', 'shield'],
+  jewelry: ['cinematic', 'ootd', 'street', 'interview', 'unbox', 'asmr'],
+  eyewear: ['street', 'ootd', 'cinematic', 'interview', 'unbox', 'asmr'],
+  maternal: ['skit', 'pov', 'roomtour', 'ugc', 'routine', 'problem', 'shield'],
+  // 第 73 条（06c toy）：pet 形态是给宠物用品写的（主角是宠物），玩具排到它只会出「宠物玩玩具」。
+  // 撤出之后玩具走 skit 的娃段子 / tutorial 的拼搭 / ugc 的真实记录。
+  toy: ['skit', 'tutorial', 'ugc', 'street', 'unbox', 'stopmotion'],
+  health: ['ugc', 'beforeafter', 'teardown', 'pov', 'skeptic', 'receipt'],
+  garden: ['beforeafter', 'roomtour', 'tutorial', 'test', 'problem', 'fiveways', 'shield'],
+  // 第 73 条（06c office）：文具被街拍形态接走没有合理画面，street 撤出，ugc 补位。
+  office: ['pov', 'tutorial', 'roomtour', 'ugc', 'fiveways', 'stopmotion'],
+  car: ['pov', 'test', 'street', 'cinematic', 'teardown', 'problem', 'shield'],
+  // 第 73 条：04 §4 —— 日常送礼不该默认节日化，festival 退到候选末位，靠节日词顶上来
+  gift: ['skit', 'beforeafter', 'roomtour', 'cinematic', 'stack', 'unbox', 'factory', 'festival'],
+  stress: ['abstract', 'test', 'ugc', 'pov', 'stopmotion', 'unbox', 'meme'],
+  festival: ['festival', 'cinematic', 'skit', 'ootd', 'unbox', 'factory'],
+  cleaning: ['beforeafter', 'test', 'tutorial', 'ugc', 'problem', 'versus', 'myth', 'shield'],
+  textile: ['roomtour', 'beforeafter', 'cinematic', 'pov', 'asmr', 'routine', 'shield'],
+  // 第 73 条（06c liquor）：cinematic 首位是审计点名的「一刀切」来源（家常啤酒也被拍成仪式感慢镜）。
+  // 餐桌与真人小聚才是酒水出单主力，cinematic 降为第三，留给高端款靠关键词顶上来。
+  liquor: ['food', 'ugc', 'cinematic', 'interview', 'blind', 'unbox'],
+  // 第 73 条（06c book）：tutorial 首位只对字帖/教辅成立，小说没什么可教的。
+  // 撤到第三，字帖靠卖点关键词（练字/临摹）顶上来。
+  book: ['ugc', 'cinematic', 'tutorial', 'interview', 'stopmotion', 'factory'],
+  // 第 72 条：面具优先电影感，其次 UGC / 教程；穿搭、旅拍、美食、萌宠都不该出现
+  mask: ['cinematic', 'ugc', 'tutorial', 'asmr', 'fiveways', 'beforeafter'],
+  default: ['ugc', 'pov', 'tutorial', 'cinematic', 'problem', 'unbox']
 };
 
 // 卖点加权：同一个品类里，卖点不同，最合适的形态也不同
@@ -610,7 +1071,12 @@ const BOOST = {
   street: { re: /出街|通勤|city|walk|穿搭|街拍|路人/, w: 4 },
   pet: { re: /猫|狗|宠物|铲屎|掉毛|毛孩子/, w: 6 },
   skit: { re: /懒|麻烦|崩溃|室友|老公|老婆|娃|脏|乱|吵/, w: 3 },
-  travel: { re: /海边|沙滩|度假|露营|户外|防晒|旅行|溯溪/, w: 5 }
+  travel: { re: /海边|沙滩|度假|露营|户外|防晒|旅行|溯溪/, w: 5 },
+  // 第 63 条：转化型形态的整段命中（商品名里成立，权重低于只看卖点的 SELL_BOOST）
+  unbox: { re: /开箱|礼盒|刚收到|拆快递|新到/, w: 5 },
+  versus: { re: /对比|普通款|以前用|换了|替代|同价位/, w: 6 },
+  factory: { re: /工厂|源头|产地|车间|直发|出厂|产业带/, w: 7 },
+  budget: { re: /划算|性价比|平均|成本|摊下来/, w: 5 },
 };
 
 // ===== 第 40 条：6 个高流量形态要单独吃「卖点」 =====
@@ -623,7 +1089,25 @@ const SELL_BOOST = {
   festival: { re: /节日|圣诞|万圣|过年|新年|春节|生日|布置|仪式/, w: 7 },
   cinematic: { re: /高级|质感|面子|体面|礼盒|轻奢|高端|限量/, w: 6 },
   stack: { re: /一整套|多件|组合|囤|超值|量多|满满|多色|多款|一整箱|一盒/, w: 8 },
-  myth: { re: /智商税|真的有用|实测|对比|除菌|去污|除螨|效果|有用吗|到底/, w: 6 }
+  myth: { re: /智商税|真的有用|实测|对比|除菌|去污|除螨|效果|有用吗|到底/, w: 6 },
+  // ===== 第 63 条：14 个转化型形态各自的「卖点触发词」 =====
+  problem: { re: /麻烦|费劲|难用|不好用|头疼|崩溃|受不了|搞不定|清洁死角/, w: 11 },
+  skeptic: { re: /不信|怀疑|以为是|智商税|真的有用|真香|踩雷/, w: 11 },
+  unbox: { re: /开箱|刚收到|新到|礼盒|拆快递|刚拆封/, w: 11 },
+  versus: { re: /对比|普通款|以前用|换了|替代|同价位|比一比/, w: 11 },
+  routine: { re: /每天|早晚|作息|通勤|习惯了|坚持用|一天两次/, w: 11 },
+  receipt: { re: /回购|空瓶|复购|第二次买|用了.*年|老用户|一直在用/, w: 11 },
+  fiveways: { re: /多用|一物多用|三种用法|五种用法|换个用法|还能当/, w: 11 },
+  teardown: { re: /拆开|拆解|拆机|内部结构|零件|电机|骨架|用料|做工/, w: 11 },
+  blind: { re: /盲测|不看牌子|闭眼|遮住|猜猜|哪只好/, w: 11 },
+  stopmotion: { re: /摆件|手办|模型|定格|小玩意|桌面小物/, w: 11 },
+  asmr: { re: /声音|手感|静音|顺滑|阻尼|异响|按键音|开合声/, w: 11 },
+  factory: { re: /工厂|源头|产地|车间|直发|出厂|自有/, w: 11 },
+  reply: { re: /有人问|评论区|质疑|私信|是不是智商税|真的有用吗/, w: 11 },
+  budget: { re: /划算|性价比|平均|成本|一天.*钱|摊下来/, w: 11 },
+  // 第 64 条：「防 / 挡 / 不沾」这类卖点只有用户真写了才成立 —— 只在卖点里生效（w 11），
+  // 商品名里出现时按一半算，避免「围裙」两个字就把所有围裙都推去泼溅测试。
+  shield: { re: /防水|防油|防污|防脏|防尘|挡灰|防溅|不沾|耐脏|易擦|一擦就掉/, w: 11 },
 };
 
 // 人群也会改变最优拍法：学生党看抽象整活，宝妈看情景段子，送礼看节日仪式。
@@ -642,7 +1126,14 @@ const AVOID = {
   travel: /数据线|充电器|键盘|鼠标|办公/,
   pet: /婴儿车|奶瓶|成人/,
   cinematic: /厨房|清洁|垃圾|宠物毛/,
-  tutorial: /零食|饮料/
+  tutorial: /零食|饮料/,
+  // 第 63 条：新形态的错配（拆食品、给大件做定格、给散装做开箱都是废片）
+  teardown: /食品|零食|饮料|奶粉|生鲜|水果/,
+  stopmotion: /冰箱|洗衣机|沙发|床垫|大米|洗衣液|家具/,
+  unbox: /散装|生鲜|活体/,
+  blind: /冰箱|洗衣机|沙发|床垫/,
+  factory: /课程|服务|虚拟|代购/,
+  asmr: /垃圾|马桶|油污|除菌/,
 };
 
 
@@ -664,65 +1155,98 @@ const LOOKS = {
   pet: '手机 26mm 低机位，室内自然光，快门略慢有轻微拖影',
   travel: '手机 26mm + 运动相机，黄金时刻，高光允许略过曝',
   tutorial: '手机俯拍 26mm 固定，桌面补光，白光 5000K',
+  problem: '手机 26mm 手持，画面轻微晃，室内混合光，允许白平衡漂移',
+  skeptic: '手机前置 24mm 对脸，桌面补一盏台灯，肤色偏暖不过曝',
+  unbox: '手机 26mm 俯拍 + 侧面近景，单侧柔光，桌面反光自然',
+  versus: '手机 26mm 固定机位，左右对称布光，白光 5000K，浅景深',
+  routine: '手机 26mm 手持跟随，窗光为主，色温随一天变化',
+  receipt: '手机 26mm 近景，室内顶光，抽屉内偏暗，允许噪点',
+  fiveways: '手机 26mm 与 35mm 快切，自然光，动作优先于构图',
+  teardown: '手机 26mm 微距 + 侧硬光，金属反光，浅景深',
+  blind: '手机 26mm 固定俯拍，均匀白光，背景极简，无彩色干扰',
+  stopmotion: '固定机位俯拍，硬光单点，纯色背景，逐帧位移',
+  asmr: '微距 90mm，侧逆光，浅景深，画面几乎不动',
+  factory: '手机 26mm 手持 + 广角，车间顶灯偏冷 5600K，允许轻微过曝',
+  reply: '手机前置 24mm 半身，正面柔光，背景虚化但有生活物件',
+  budget: '手机 26mm 俯拍，白光 5000K，桌面无杂物干扰',
+  shield: '手机 26mm 手持，室内自然光白光 5000K；泼溅那一下快门略快，水珠 / 油滴停在半空',
+  abstract: '手机 26mm 手持，构图刻意歪一点，室内白光，质感粗糙',
+  meme: '手机 26mm 竖拍，复制平台原生画质，轻微压缩噪点，构图居中',
+  twist: '手机 35mm 固定机位，客厅顶光，前半段刻意平淡无光效',
+  festival: '手机 26mm + 暖色串灯，色温 3000K，允许轻微光斑与虚化',
+  stack: '手机 26mm 俯拍，均匀白光，桌面大面积平铺，浅景深',
+  myth: '手机 26mm 正面半身 + 桌面俯拍，均匀白光 5000K，无花哨光效',
   free: '手机 26mm 主摄直出，竖屏，自然光，轻微手持抖动'
 };
-function lookOf(format) {
+function lookOf(format, input) {
+  // 第 72 条：面具用专属相机身份（50mm、浅景深、单侧硬光压暗背景），
+  // 不套电影感形态那条「全画幅 35mm，冷调 5600K」的通用写法。
+  if (input && MASK.isMask(input)) return MASK.LOOK;
   return (format && LOOKS[format.key]) || '手机 26mm 主摄直出，竖屏，自然光';
 }
 
-// 占位符兜底：调用方漏传某个字段时（例如「混剪」只传了 goods 没传 sell1），
-// 以前会把 {sell1} 原样留在提示词里，直接发给豆包，等于让模型自己猜。
-// 这里给每个占位符一句能用的替身，宁可写得笼统，也不让花括号露出来。
+// Look 独有：占位符兜底。重建版没有这张表，漏传字段时 {sell1} 会原样发给模型。
 const CTX_FALLBACK = {
-  goods: '这件商品',
-  name: '这件商品',
-  sell1: '它最实在的那个好处',
-  sell2: '它最实在的那个好处',
-  sell3: '它最实在的那个好处',
-  detail: '材质与结构的真实细节',
-  hand: '一只手拿起并放回，展示握持手感',
-  use: '按真实方式使用它',
-  end: '商品回到画面中心，环境保持自然',
-  scene: '真实生活场景',
-  light: '窗边自然光，全片光位固定',
-  cast: '真实日常穿着的主角',
-  size: '与手、人体、桌面等参照物的比例一致',
-  prop: '生活里本来就有的道具',
-  endbit: '光影移动或人物还没停下的手',
-  trouble_name: '一个真实的小麻烦',
-  trouble_setup: '主角被这个小麻烦困住',
-  trouble_turn: '试了一下这件商品',
-  trouble_after: '麻烦被解决，人松了一口气'
+  goods: '这件商品', name: '这件商品',
+  sell1: '它最实在的那个好处', sell2: '它最实在的那个好处', sell3: '它最实在的那个好处',
+  detail: '材质与结构的真实细节', hand: '一只手拿起并放回，展示握持手感',
+  use: '按真实方式使用它', end: '商品回到画面中心，环境保持自然',
+  scene: '真实生活场景', light: '窗边自然光，全片光位固定',
+  cast: '真实日常穿着的主角', size: '与手、人体、桌面等参照物的比例一致',
+  prop: '生活里本来就有的道具', endbit: '光影移动或人物还没停下的手',
+  trouble_name: '一个真实的小麻烦', trouble_setup: '主角被这个小麻烦困住',
+  trouble_turn: '试了一下这件商品', trouble_after: '麻烦被解决，人松了一口气'
 };
 function fill(tpl, ctx) {
   const c = ctx || {};
-  const out = String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => {
-    const v = c[k];
-    if (v != null && v !== '') return String(v);
-    return CTX_FALLBACK[k] != null ? CTX_FALLBACK[k] : '';
-  });
+  let out = String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (c[k] != null && c[k] !== '' ? String(c[k]) : (CTX_FALLBACK[k] != null ? CTX_FALLBACK[k] : '')));
+  // 第 66 条：形态模板里有一句「视线扫过真实空间（桌面 / 厨房 / 车里）」，
+  // 是给「没定场景」的商品用的多选列举。车载挂饰已经明确在车里用，
+  // 还把厨房列进去，模型就会拍到厨房台面上的挂饰。商品有明确场景时收敛到它。
+  const sc = String((ctx && ctx.scene) || '');
+  if (sc) {
+    let place = '';
+    // 只认明确的车内场景：「通勤车厢」里有车字，但那是地铁/高铁，不是汽车。
+    if (/车内|车里|驾驶台|车载|汽车|车用/.test(sc)) place = '车内';
+    else if (/灶台|厨房/.test(sc)) place = '厨房灶台';
+    else if (/浴室|洗手台/.test(sc)) place = '浴室洗手台';
+    else if (/玄关|地垫/.test(sc)) place = '玄关门口';
+    if (place) out = out.replace(/桌面 \/ 厨房 \/ 车里/g, place);
+  }
   // 第 61 条：模板是按「衣服」写的，穿在脚 / 头 / 耳 / 腕上的商品要换掉服装措辞。
   // 只改措辞，不改形态选择（形态仍然自由）。
-  return (ctx && ctx.wearPart) ? WEAR.styleText(out, ctx.wearPart) : out;
+  return (ctx && ctx.wearPart) ? WEAR.styleText(out, ctx.wearPart, ctx) : out;
 }
 
 /**
- * 给 20 种形态打分：品类 >> 卖点关键词 > 人群 > 商品名关键词 > 默认优先级。
+ * 给 34 种形态打分：品类 >> 卖点关键词 > 人群 > 商品名关键词 > 默认优先级。
  * 返回带「为什么加分」的明细，供自动构思解释给用户看（第 40 条）。
  *
  * 为什么要把「卖点 / 人群」单独拆出来：
  * 同是保温杯，卖点写「24 小时保温」和写「送客户有面子」，最优拍法完全不同。
  * 以前只用商品名 + 一个混合 text 打分，卖点只值 5 分，压不过品类顺序。
  */
+const ORDER_SCORE = [12, 10, 8, 6, 5, 4, 3, 2];
+
 function rankFormatsDetailed(input = {}) {
   let p = {};
-  // 先纠偏再打分/选形态：睡袋被认成帐篷、清洁剂被认成厨具时，不纠正就会推荐错形态
   try { p = refineProduct(productLib.analyze(input), input) || {}; } catch (e) { p = {}; }
   const nameText = [
     input.name, input.category, p.name, p.cat, p.catLabel, p.form, p.formLabel, p.core
   ].filter(Boolean).join(' ');
   const sellText = [input.sellingPoints, input.audience, input.extra].filter(Boolean).join(' ');
   const text = nameText + ' ' + sellText;
+  // 第 64 条：把「防水 / 防油污 / 不粘 / 防尘」这些防护短语摘掉再拿去匹配，
+  // 「防油污围裙」就不会再命中 beforeafter 的「油污」。
+  // shield（防护实测）和 test（硬核实测）是「防护这件事本身」的形态，仍然读原文 ——
+  // 只有它们该为「防水」加分，别的形态不该。
+  const plainText = GUARD.strip(text);
+  const plainSell = GUARD.strip(sellText);
+  const plainName = GUARD.strip(nameText);
+  const RAW_KEYS = { shield: 1, test: 1 };
+  const matchText = (k) => (RAW_KEYS[k] ? text : plainText);
+  const matchSell = (k) => (RAW_KEYS[k] ? sellText : plainSell);
+  const matchName = (k) => (RAW_KEYS[k] ? nameText : plainName);
 
   // 品类：先信 product.js 的形态库，认不出来再走 CAT_HINTS 兜底（全类目覆盖）
   const cat = catOf(input, p);
@@ -745,23 +1269,24 @@ function rankFormatsDetailed(input = {}) {
     let s = 0;
     const hits = [];
     const oi = order.indexOf(f.key);
-    if (oi >= 0) { s += 12 - oi * 2; hits.push('品类首选'); }   // 品类首选最高
+    if (oi >= 0) { s += ORDER_SCORE[oi] || 0; hits.push('品类首选'); }   // 品类首选最高
     if (f.cats.includes(cat)) s += 3;
-    if (f.keywords && f.keywords.test(text)) { s += 5; hits.push('商品词命中'); }
+    if (f.keywords && f.keywords.test(matchText(f.key))) { s += 5; hits.push('商品词命中'); }
 
     // 卖点权重最高：卖点里出现「解压 / 送礼 / 一整套」这类词，直接决定该拍成什么
     const sb = SELL_BOOST[f.key];
     if (sb) {
-      if (sb.re.test(sellText)) {
+      const mSell = matchSell(f.key), mName = matchName(f.key);
+      if (sb.re.test(mSell)) {
         s += sb.w;
-        hits.push(...hitsFrom(sb.re, sellText, '卖点', 2));
-      } else if (sb.re.test(nameText)) {
+        hits.push(...hitsFrom(sb.re, mSell, '卖点', 2));
+      } else if (sb.re.test(mName)) {
         s += Math.round(sb.w * 0.5);
-        hits.push(...hitsFrom(sb.re, nameText, '商品名', 1));
+        hits.push(...hitsFrom(sb.re, mName, '商品名', 1));
       }
     }
     const boost = BOOST[f.key];
-    if (boost && boost.re.test(text)) { s += boost.w; hits.push(...hitsFrom(boost.re, text, '', 1)); }
+    if (boost && boost.re.test(matchText(f.key))) { s += boost.w; hits.push(...hitsFrom(boost.re, matchText(f.key), '', 1)); }
 
     // 人群适配：宿舍党 / 宝妈 / 送礼 / 健身，各自有更吃的拍法
     for (const ab of AUDIENCE_BOOST) {
@@ -780,8 +1305,24 @@ function rankFormatsDetailed(input = {}) {
     // 品类偏好微调 + 个别商品的固定拍法
     const tune = TUNE[cat];
     if (tune && tune[f.key]) s += tune[f.key];
+    // 第 73 条：formLabel 里也带着「绘本 / 字帖 / 手办」这类词（形态标签就是这么写的），
+    // 拿整段 text 去匹配会让「所有图书」都吃上绘本条。nameOnly 的条目只读商品名。
+    const nameOnlyText = [input.name, input.category, p.core].filter(Boolean).join(' ');
     for (const pt of PRODUCT_TUNE) {
-      if (pt.re.test(text) && pt.tune[f.key]) s += pt.tune[f.key];
+      // 第 71 条：gate='sticker' 的条目只对带「（贴纸）」标记的任务生效。
+      // 不带标记的普通商品（含「车载挂饰」「鼠标脚贴」这类名字带贴的）行为完全不变。
+      if (pt.gate === 'sticker' && !STK.isSticker(input)) continue;
+      // 第 72 条：gate='mask' 的条目只对不带节日 / 儿童 / 防护字样的面具生效。
+      if (pt.gate === 'mask' && !MASK.isMask(input)) continue;
+      // 第 70 条：tune 支持排除词。「鼠标脚贴 / 镜头膜」名字里带「贴」，
+      // 但不该按贴纸的拍法走（它们是配件，不是图案贴）。
+      if (pt.not && pt.not.test(text)) continue;
+      // 第 73 条（04 §4 面具拆条）：need 是「必须命中的第二道门」——
+      // 同一个商品词，带节日词走节日条，不带才走舞会条。
+      if (pt.need && !pt.need.test(text)) continue;
+      const ptText = pt.nameOnly ? nameOnlyText : text;
+      if (pt.nameOnly && !ptText) continue;
+      if (pt.re.test(ptText) && pt.tune[f.key]) s += pt.tune[f.key];
     }
     const avoid = AVOID[f.key];
     if (avoid && avoid.test(text)) s -= 25;
@@ -820,21 +1361,41 @@ function reasonOf(chosen, pool, p) {
  * @param {number} variant 重抽版本号：自动模式下轮换前三个候选
  * @returns {{auto:boolean,mode:string,requested:string,format:object,candidates:Array,reason:string,confidence:string}}
  */
+// 第 71 条续：贴纸不能走的形态（手动指定也不许）。
+// unbox 的 acts 里写着「撕膜的声音、撕开封口」；teardown 要拆开看内部；
+// asmr 靠材质摩擦声；stack 靠堆量；pet 要动物。贴纸只有一张图案，这些全部不成立。
+const STICKER_BAN_FORMATS = ['unbox', 'teardown', 'asmr', 'stack', 'pet'];
+
 function decide(input = {}, variant = 0) {
   const n = Math.abs(parseInt(variant, 10) || 0);
   const requested = String(input.formatKey || '').trim();
   let p = {};
-  // 先纠偏再打分/选形态：睡袋被认成帐篷、清洁剂被认成厨具时，不纠正就会推荐错形态
   try { p = refineProduct(productLib.analyze(input), input) || {}; } catch (e) { p = {}; }
+  // 第 72 条：面具在打分理由里也要显示成「面具 / 头饰」，
+  // 否则会出现「品类「节日派对」…所以选「电影感广告」」这种自相矛盾的说明。
+  if (MASK.isMask(input)) p = Object.assign({}, p, MASK.PATCH);
 
   // 用户在界面上指定了形态：直接用，不再按分数改主意（重抽也保持这个形态）
   if (requested === 'free') {
     const f = buildFree(input, n);
     return { auto: false, mode: 'free', requested, format: f, candidates: [], reason: f.why, confidence: '—' };
   }
+  let bannedNote = '';
   if (requested) {
     const f = FORMATS.find(x => x.key === requested);
-    if (f) return { auto: false, mode: 'manual', requested, format: f, candidates: [], reason: f.why, confidence: '—' };
+    if (f) {
+      // 第 71 条续：贴纸是一张零厚度的图案 —— 没有可拆的内部结构、没有可撕的膜、
+      // 没有可听的材质声、没有可堆的量。手动指到这几个形态时不能让提示词照写
+      // （unbox 的 acts 里就写着「撕膜的声音」，对贴纸＝直接撕纸穿模）。
+      // 这里**不静默改写**，而是回落自动匹配并把原因写进理由，用户看得见。
+      if (STK.isSticker(input) && STICKER_BAN_FORMATS.indexOf(requested) >= 0) {
+        const nm = f.name;
+        bannedNote = `你选的「${nm}」对贴纸不成立（贴纸没有可拆的结构、可撕的膜、可听的材质声），`
+          + `已改回最贴合贴纸的拍法；想换风格可以在剩下的形态里挑。`;
+      } else {
+        return { auto: false, mode: 'manual', requested, format: f, candidates: [], reason: f.why, confidence: '—' };
+      }
+    }
   }
 
   const ranked = rankFormatsDetailed(input);
@@ -849,6 +1410,7 @@ function decide(input = {}, variant = 0) {
   let reason = unknown
     ? `没认出「${String(input.name || '').trim() || '这个商品'}」是什么品类，先按最通用的拍法走；建议把「品类」填上，或在下面手动挑一个更贴的形态`
     : reasonOf(chosen, pool, p);
+  if (bannedNote) reason = bannedNote + ' ' + reason;
   if (n > 0) reason = `重抽第 ${n + 1} 版换一种叙事路子：` + reason;
   return {
     auto: true,
@@ -877,9 +1439,12 @@ const CAT_HINTS = [
   // 第 39 条新增门类排在最前：这些名字里常夹着别的品类词（键盘/衣/被/液），
   // 放后面会被 apparel/home/kitchen 抢走。
   { re: /圣诞|万圣|cosplay|cos服|精灵服|节日装扮|节日套装|派对布置|生日布置|南瓜灯|灯串|花环/i, cat: 'festival' },
+  // 第 72 条：面具 / 脸谱自己一个门类（卖的是戴上之后的氛围，不是节日布置）。
+  // 名字里带圣诞 / 万圣 / 儿童 / 玩具 / 防护的面具不在这里改判，仍然走原来的品类。
+  { re: MASK.RE, cat: 'mask' },
   { re: /解压|减压|捏捏|按按乐|无限魔方|指尖陀螺|fidget|解压球/i, cat: 'stress' },
   { re: /洗衣液|洗衣凝珠|洗洁精|油污净|除螨喷雾|洁厕|管道疏通|柔顺剂|衣物除菌/i, cat: 'cleaning' },
-  { re: /四件套|被芯|羽绒被|蚕丝被|床垫|床笠|凉席|遮光帘|窗帘/i, cat: 'textile' },
+  { re: /四件套|被芯|羽绒被|蚕丝被|床垫|床笠|凉席|遮光帘|窗帘|毛巾|浴巾|面巾|方巾|桌布|台布|靠垫套|抱枕套/i, cat: 'textile' },
   { re: /红酒|葡萄酒|白酒|啤酒|精酿|威士忌|果酒|清酒|起泡酒/i, cat: 'liquor' },
   { re: /图书|书籍|绘本|字帖|漫画书|读物|文创/i, cat: 'book' },
   { re: /泳装|泳衣|比基尼|内衣|文胸|吊带|睡裙|家居服|袜|围巾|手套|腰带|帽|T恤|卫衣|毛衣|牛仔/i, cat: 'apparel' },
@@ -899,7 +1464,7 @@ const CAT_HINTS = [
   { re: /吉他|尤克里里|钢琴|电子琴|口琴|小提琴|鼓|麦克风|乐器/, cat: 'digital' },
   { re: /渔具|鱼竿|渔线|路亚|鱼钩|钓箱/, cat: 'sports' },
   { re: /隔音|吸音|门缝|密封条|防撞|地垫|地毯|地垫|凉席|被芯|羽绒被|蚕丝被|被子|床垫|床笠/, cat: 'home' },
-  { re: /车贴|车身贴|拉花|贴纸.{0,2}车|车内装饰|挂件.{0,2}车|车标/, cat: 'car' },
+  { re: /车贴|车身贴|拉花|贴纸.{0,2}车|车内装饰|挂件.{0,2}车|车标|后视镜|倒车镜|雨刷|雨刮|挡泥板|尾翼|车牌架/, cat: 'car' },
   { re: /纹身贴|纹身|身体贴|临时贴/, cat: 'beauty' },
   { re: /贴纸|立牌|徽章|手账贴/, cat: 'office' },
   { re: /雨伞|雨衣|伞/, cat: 'home' },
@@ -932,7 +1497,8 @@ const CAT_LABEL = {
   jewelry: '珠宝饰品', eyewear: '眼镜', office: '文具办公', toy: '玩具模型', car: '汽车用品',
   health: '按摩保健', garden: '园艺', tool: '五金工具', maternal: '母婴', gift: '礼盒礼品',
   festival: '节日派对', stress: '解压潮玩', cleaning: '家清日化', textile: '家纺布艺',
-  liquor: '酒水', book: '图书文创'
+  liquor: '酒水', book: '图书文创',
+  mask: '角色道具'   // 第 72 条：卖的是戴上之后的氛围，不是节日布置
 };
 
 // 兜底命中品类时「形态」写什么：给该类目下最中性的说法，避免和真实形态打架
@@ -943,7 +1509,8 @@ const CAT_FORM = {
   office: '文具', toy: '玩具', car: '汽车用品', health: '保健器材',
   garden: '园艺用品', tool: '五金工具', maternal: '母婴用品', gift: '礼盒套装',
   festival: '节庆服饰 / 装饰', stress: '解压玩具', cleaning: '家清用品',
-  textile: '家纺布艺', liquor: '酒水', book: '图书文创'
+  textile: '家纺布艺', liquor: '酒水', book: '图书文创',
+  mask: '面具'
 };
 
 // 定格收尾时"还在动的小细节"：不同品类能拍到的东西完全不一样。
@@ -975,6 +1542,7 @@ const END_BIT = {
   textile: '布料的褶皱还没落定，或窗边的光斑在移动',
   liquor: '酒液还在杯里轻晃，挂壁的酒泪还没落下',
   book: '纸页回弹，或封面上的反光',
+  mask: '面具边缘的一点反光，或眼神还没从镜子里移开',
   default: '光影移动或人物还没停下的手'
 };
 
@@ -996,6 +1564,12 @@ const CAT_OVERRIDES = [
 function catOf(input = {}, p = {}) {
   let cat = p.cat || 'default';
   const text = [input.name, input.category, input.sellingPoints, p.name, p.formLabel].filter(Boolean).join(' ');
+  // 第 68 条：洗衣袋先于一切覆写 —— 名字里带「内衣」也不能被 CAT_OVERRIDES
+  // 的 /内衣/ 无条件改成 apparel，否则用途写成「穿在身上的衣服」。
+  if (/洗衣袋|洗衣网袋|护洗袋|洗护袋/.test(text)) return 'home';
+  // 第 72 条：面具 / 脸谱先于一切覆写 —— 它既不是「节日派对」，也不是玩具。
+  // 放在这里，形态打分、品类行、定格细节三处才不会各说各的。
+  if (MASK.isMask(input)) return 'mask';
   // 1) 语义覆写（表格见 CAT_OVERRIDES，文档 §3.1 由它生成）
   for (const o of CAT_OVERRIDES) {
     if (o.only && cat !== o.only) continue;
@@ -1003,10 +1577,12 @@ function catOf(input = {}, p = {}) {
     if (o.and && !o.and.test(text)) continue;
     cat = o.cat;
   }
-  // 2) 贴纸类按用途分：车贴是汽车用品，纹身贴是彩妆，冰箱贴/墙贴是家居，其余是文具
-  if (/车贴|车身贴|拉花/.test(text)) cat = 'car';
+  // 2) 贴纸类按用途分：车贴是汽车用品，纹身贴是彩妆，墙贴是家居，其余是文具
+  //    第 70 条：补充「汽车贴纸 / 车尾贴 / 后视镜贴 / 车窗贴」这些真实叫法 ——
+  //    以前只有 /车贴/ 能命中，「汽车贴纸」「汽车尾部贴纸」全掉进文具办公。
+  if (/车贴|车身贴|拉花|汽车贴纸|车尾贴|尾部贴|后视镜贴|后视镜装饰贴|车窗贴|挡风玻璃贴|保险杠贴|引擎盖贴|车门贴|车灯贴|机车贴|摩托贴|车标贴|车标/.test(text)) cat = 'car';
   else if (/纹身贴|身体贴|临时贴/.test(text)) cat = 'beauty';
-  else if (/冰箱贴|墙贴|壁画/.test(text)) cat = 'home';
+  else if (/冰箱贴纸|墙贴|门贴|柜贴|瓷砖贴|壁画/.test(text)) cat = 'home';
   // 3) 还是认不出来，才按商品名兜底推品类
   if (cat === 'default') {
     for (const h of CAT_HINTS) { if (h.re.test(text)) { cat = h.cat; break; } }
@@ -1030,10 +1606,33 @@ const TUNE = {
 // 个别商品的拍法很固定，按商品词直接调（优先级高于品类档案）
 const PRODUCT_TUNE = [
   // ===== 第 49 条：用户实测被「卖点关键词」带偏的几类 =====
-  // 围裙是厨房穿戴：要么教程（怎么系、怎么用），要么居家漫游；绝不能街拍/穿搭/旅拍。
-  { re: /围裙|厨房袖套/, tune: { tutorial: 9, roomtour: 4, pov: 2, street: -26, ootd: -26, travel: -20, interview: -8 } },
+  // 围裙 / 袖套 / 围兜：不是穿出门的服饰（街拍/穿搭/旅拍压下去），
+  // 但也不锁死在灶台 —— 有防护卖点就走防护实测，没有就走教程或居家漫游（第 64 条）。
+  { re: /围裙|袖套|护袖|围兜|口水巾/, tune: { shield: 4, tutorial: 6, roomtour: 4, pov: 2, street: -8, ootd: -22, travel: -14, interview: -8 } },
+  // 第 70 条：贴纸的看点是「贴上去之后和表面融为一体」——撕背纸、对准、压平就是它的教程；
+  // 空着的地方 vs 贴完的地方，天然就是前后对比。硬核实测（扔水里 / 摔打）对一张贴纸不成立，
+  // 穿搭 / 美食 / 萌宠更是完全无关，全部压下去。
+  { re: STK.STICKER, gate: 'sticker',
+    tune: { tutorial: 10, beforeafter: 7, pov: 4, cinematic: 2, test: -10, ootd: -30, food: -30, pet: -18, street: -10, travel: -10, roomtour: -6 } },
+  // 第 68 条：洗衣袋的卖点是「洗的时候衣服不变形、不缠绕」，走 problem / 教程；
+  // 它既不是穿搭（ootd/street 压下去），也不是收纳袋（别被「袋」推进 roomtour）。
+  { re: /洗衣袋|洗衣网袋|护洗袋|洗护袋/,
+    tune: { problem: 8, tutorial: 7, beforeafter: 4, test: 3, roomtour: -6, ootd: -22, street: -18, travel: -14, food: -12 } },
+  // 第 66 条：居家拖（棉拖 / 浴室拖 / 酒店一次性拖）此前跟着 apparel 品类首选
+  // 走 ootd「穿搭型录」，场景全是全身镜、街角，于是「穿拖鞋跑到街上」。
+  // 和围裙同理，只做柔性偏好（不禁用任何形态）：该走居家漫游 / 日常 routine。
+  { re: /棉拖|毛拖|毛绒拖|加绒拖|保暖拖|浴室拖|洗澡拖|居家拖|家居拖|室内拖|酒店拖|一次性拖|澡堂拖/i,
+    tune: { roomtour: 10, routine: 5, tutorial: 3, pov: 2, ootd: -18, street: -22, travel: -16 } },
+  // 第 72 条：面具走「氛围 + 魅惑」，电影感拉到最前，节日那套直接压到底。
+  // 这条必须排在下面「犄角发箍 / 节庆头饰」那条之前（那是另一类商品，保持原样）。
+  { re: MASK.RE, gate: 'mask', tune: MASK.TUNE },
   // 面具：节庆仪式 + 电影感；不是日常穿搭，也不该被当成护肤品。
-  { re: /面具|犄角发箍|节庆头饰/, tune: { festival: 10, cinematic: 3, ootd: -12, street: -10, travel: -8 } },
+  // 第 73 条（04 §4）：面具拆两行 —— 无节日词的面具走舞会/氛围，节日词命中才走原节日条。
+  // 以前一行通吃，把 ootd 压到 -12，等于主动堵死「戴上去好看」这条路。
+  { re: /面具|犄角发箍|节庆头饰/, gate: 'mask',
+    tune: { festival: 2, cinematic: 6, ootd: 6, street: 0, travel: -8 } },
+  { re: /面具|犄角发箍|节庆头饰/, need: /圣诞|万圣|新年|春节|平安夜|节日|儿童|卡通|动物|防护/,
+    tune: { festival: 10, cinematic: 3, ootd: -12, street: -10, travel: -8 } },
   // 缝隙清洁刷：教程 + 前后对比都合理；但不能走美食/穿搭/旅拍。
   { re: /键盘.{0,6}(清洁|缝隙|除尘|刷)|键盘刷|缝隙刷|键帽刷|清洁刷/, tune: { tutorial: 7, beforeafter: 3, ootd: -20, street: -16, travel: -14, food: -12 } },
   // 拖把扫把收纳筐：本质是家居收纳。以前因「收纳」被算进前后对比，
@@ -1051,11 +1650,49 @@ const PRODUCT_TUNE = [
   // 老花镜 / 防蓝光镜是「戴上看得清」，不是街拍道具（墨镜才走街拍）
   { re: /老花镜|防蓝光|护目镜|近视镜|阅读镜|变色镜片|镜片/, tune: { ugc: 6, test: 3, street: -16, ootd: -12, travel: -8 } },
   // 厨房小工具（第 41 条）：拍「怎么用 + 用了以后什么样」，绝不是街头漫步 / 穿搭 / 旅拍
-  { re: /压蒜|蒜泥|蒜蓉|剥蒜|捣蒜|研钵|研磨碗|削皮|刨丝|擦丝|刮丝|切丝|切菜|开瓶器|厨房剪|量勺|量杯|厨房秤|滤网|漏勺|打蛋|蛋清分离|保鲜盒|洗菜篮|沥水|压面|擀面杖|蒸笼|蒸架|餐垫|筷子|勺子|汤勺|饭勺|叉子|餐盘|刨刀|封口夹|去核|挖球|磨刀|柠檬夹|和面盆|揉面垫/i,
+  // 第 73 条（06b kitchen）：筷子 / 勺子 / 叉子 / 餐盘 从这里摘掉 —— 它们是餐具，有 kitchen-tableware 形态和 banquet 场合，不该再按「厨房小工具」加一遍分。
+  { re: /压蒜|蒜泥|蒜蓉|剥蒜|捣蒜|研钵|研磨碗|削皮|刨丝|擦丝|刮丝|切丝|切菜|开瓶器|厨房剪|量勺|量杯|厨房秤|滤网|漏勺|打蛋|蛋清分离|保鲜盒|洗菜篮|沥水|压面|擀面杖|蒸笼|蒸架|餐垫|刨刀|封口夹|去核|挖球|磨刀|柠檬夹|和面盆|揉面垫/i,
     tune: { tutorial: 7, beforeafter: 6, ugc: 3, food: 2, street: -20, travel: -12, ootd: -15, pet: -20, interview: -10 } },
   { re: /美缝|填缝|除霉|除垢/, tune: { beforeafter: 7 } },
   { re: /鱼缸|水族|过滤器/, tune: { roomtour: 4, pov: 3 } },
-  { re: /儿童|宝宝|婴儿|娃/, tune: { skit: 3, pet: -4 } }
+  { re: /儿童|宝宝|婴儿|娃/, tune: { skit: 3, pet: -4 } },
+  // ===== 第 73 条：06a / 06b 逐品类点名的形态加权（不改 CAT_ORDER，只做柔性偏好）=====
+  // 睡衣/家居服：街拍与旅拍压下去，走居家漫游与日常记录
+  { re: /睡衣|睡裙|家居服|睡袍|浴袍/, tune: { roomtour: 8, ugc: 4, street: -20, ootd: -6, travel: -14 } },
+  // 礼服/晚装：电影感与穿搭型录上来，段子压下去
+  { re: /礼服|晚装|晚宴裙|年会礼服/, tune: { cinematic: 8, ootd: 4, street: -8, skit: -10 } },
+  // 香水：做前后对比是荒谬的，压掉；电影感与穿搭上来
+  { re: /香水|淡香|香氛|古龙水/, tune: { cinematic: 9, ootd: 4, ugc: -4, beforeafter: -14 } },
+  // 防晒：要「测」给人看，要出门
+  { re: /防晒|晒后/, not: /贴纸|贴花|贴画|不干胶/, tune: { test: 5, travel: 5, beforeafter: 3 } },
+  // 跑鞋/球鞋：硬核实测与旅拍优先，居家漫游压掉
+  { re: /跑鞋|跑步鞋|篮球鞋|登山鞋|徒步鞋|训练鞋/, tune: { test: 7, travel: 5, pov: 3, roomtour: -14, ootd: -4 } },
+  // 高跟鞋/玛丽珍：穿搭型录与电影感，硬核测试压掉
+  { re: /高跟鞋|玛丽珍|芭蕾鞋/, tune: { ootd: 7, cinematic: 4, test: -10, tutorial: -8 } },
+  // 孕妇/待产/产后：段子与抽象发疯不合适，教程与真实记录优先
+  { re: /孕妇|待产|产后|月子|哺乳/, tune: { tutorial: 6, ugc: 5, skit: -12, abstract: -16 } },
+  // 遮光窗帘：遮光要「测」给人看
+  { re: /遮光帘|遮光窗帘/, tune: { test: 5, beforeafter: 4 } },
+
+  // ===== 第 73 条（06c 逐品类）：之前数码/玩具/酒水/图书/礼盒一条专条都没有 =====
+  // 降噪要拍「吵 → 静」的对比与实测，不是街拍漫游
+  { re: /降噪|主动降噪|通话降噪/i, nameOnly: true, tune: { pov: 5, test: 4, street: -6 } },
+  // 快充卖的是速度实测（插上 5 分钟能充多少）
+  { re: /快充|大功率|氮化镓|GaN/i, nameOnly: true, tune: { test: 5, tutorial: 3 } },
+  // 手办/盲盒要质感与开箱，不要段子和街拍
+  { re: /手办|盲盒|公仔|摆件/i, nameOnly: true, tune: { cinematic: 6, stack: 4, skit: -8, street: -10 } },
+  // 大件宠物家具不许被街拍接走
+  { re: /猫抓板|猫爬架/i, nameOnly: true, tune: { roomtour: 4, pet: 6, street: -12 } },
+  // 白酒：宴请与餐桌，不是穿搭与街拍
+  { re: /白酒|酱香|浓香|清香型/i, nameOnly: true, tune: { food: 6, interview: 4, street: -14, ootd: -14 } },
+  // 果酒/低度：真人小聚与微醺，不走访谈
+  { re: /果酒|低度酒|微醺|起泡酒/i, nameOnly: true, tune: { ugc: 5, cinematic: 4, interview: -6 } },
+  // 字帖/教辅：教程是主轴，电影感要压掉
+  { re: /字帖|教辅|习题|练习册/i, nameOnly: true, tune: { tutorial: 8, ugc: 3, cinematic: -6 } },
+  // 绘本：亲子共读，不是教程
+  { re: /绘本/i, nameOnly: true, tune: { skit: 4, ugc: 4, tutorial: -8 } },
+  // 商务礼盒：递接与得体，不演段子、不堆量
+  { re: /商务|答谢|客户|企业定制/i, nameOnly: true, tune: { cinematic: 5, skit: -8, stack: -6 } }
 ];
 
 
@@ -1081,12 +1718,18 @@ const PURPOSE_HINTS = [
     what: '倒出来喝的酒，用的时候是开瓶、倒进杯子、举杯看酒色再喝，看的是酒体、挂杯与泡沫（不拼酒、不劝酒）' },
   { re: /图书|书籍|绘本|字帖|漫画书|读物/i,
     what: '翻开阅读的纸质品，用的时候是从书口拨页、翻开、抚平再读，看的是纸张、印刷与装订（封面文字要虚化避开）' },
-  { re: /礼盒|伴手礼|生日礼物|节礼/i,
-    what: '送出去的一套礼，用的时候是解开丝带、掀开盒盖、把内容摆开再装回，最后双手递出去，看的是体面与惊喜' },
-  { re: /车贴|车身贴|拉花|车标|车内装饰/, what: '贴在车身或车窗上的装饰贴，用之前要先把位置擦干净、撕下背胶、从一边慢慢压平（不能拍成贴在桌面或贴在人身上）' },
-  { re: /纹身贴|身体贴|临时贴/, what: '贴在皮肤上的临时图案，用湿毛巾按压几十秒再撕纸，贴在手腕、手臂或脚踝（不是真的纹身，也不是贴在衣服上）' },
+  // 06c §六.3：原来下面还有一条 /礼盒|伴手礼|礼品|礼物|礼袋/ 的礼盒规则，被这一条遮蔽成死代码。
+  // 两条并成一条：把「礼品 / 礼物 / 礼袋」并进来，语义保留（不是普通快递纸箱）。
+  { re: /礼盒|伴手礼|生日礼物|节礼|礼品|礼物|礼袋/i,
+    what: '送出去的一套礼，用的时候是解开丝带、掀开盒盖、把内容摆开再装回，最后双手递出去，看的是体面与惊喜（不是普通快递纸箱）' },
+  { re: /车贴|车身贴|拉花|车标|车内装饰|汽车贴纸|车尾贴|尾部贴|后视镜贴|后视镜装饰贴|车窗贴|挡风玻璃贴|保险杠贴|引擎盖贴|车门贴|车灯贴|机车贴|摩托贴/, what: '贴在车身或车窗上的装饰贴，用之前把位置擦干净，把图案对准按上去、从一边慢慢压平（不能拍成贴在桌面或贴在人身上）' },
+  { re: /纹身贴|身体贴|临时贴/, what: '贴在皮肤上的临时图案，用湿毛巾按压几十秒让图案转印，贴在手腕、手臂或脚踝（不是真的纹身，也不是贴在衣服上）' },
   { re: /墙贴|墙纸|壁画/, what: '贴在墙面上的装饰，用之前把墙面擦干净，从一角开始向另一侧赶气泡' },
   { re: /冰箱贴|徽章|立牌|摆件|奖杯|奖牌|奖状/, what: '摆着看的装饰小物，吸附或立在平面上的固定位置，靠造型和质感出效果' },
+  // 第 70 条：贴纸的通用用途必须排在「文具 / 手账」之前。
+  // 以前「手账贴纸 / 卡通贴纸」被写成「拿起来写、翻、夹」，画面里就成了一张纸片，
+  // 模型再按「一张纸」去贴，白底和白边就跟着出来了。
+  { re: /贴纸|贴花|贴画|不干胶/, what: '只有图案的贴纸：撕下背纸、对准位置、从中间向两边压平，图案贴在要贴的表面上，和表面融为一体（不是拿在手里翻看，也不是一张白纸）' },
   { re: /被子|被芯|羽绒被|蚕丝被|毛毯|毯子/, what: '盖在身上保暖的被子，用之前要抖开、铺平，盖的时候看的是蓬松度、垂坠和贴身感' },
   { re: /地毯|地垫|地席/, what: '铺在地面上的织物，用之前先卷开、抚平，看的是踩上去的厚度、纹路和是否打滑' },
   { re: /凉席|床垫|床笠|四件套|床品|枕/, what: '铺在床上的用品，用之前先铺好、拉平边角，看的是贴合、透气和翻身时的服帖' },
@@ -1103,15 +1746,25 @@ const PURPOSE_HINTS = [
   // 加 cats 门闸（只有厨具/食品才走这条）+ 排除几个非厨具的刀。
   { re: /(?<!螺丝|水果|指甲|美工|铅笔|刻)刀|砧板|削皮|锅铲|勺/, cats: ['kitchen', 'food'],
     what: '处理食材的厨具，用之前先就位，动作是切、削、铲、盛，不是空挥' },
-  { re: /餐具|碗|碟|筷|盘子|餐盘|果盘|菜盘|托盘|茶具/, what: '盛放食物的餐具，用的时候装着真实的食物，看的是容量、手感和易清洗' },
+  { re: /餐具|碗|碟子|餐碟|筷子|餐筷|盘子|餐盘|果盘|菜盘|托盘|茶具/, what: '盛放食物的餐具，用的时候装着真实的食物，看的是容量、手感和易清洗' },
   { re: /水龙头|花洒|地漏|下水|马桶/, what: '装在水路位置上的配件，用的时候是开水、排水、冲洗，必须先装到位再使用' },
   { re: /插排|插座|转换器|数据线|充电/, what: '接电或充电的配件，用之前先插到底，看的是接触稳、不发烫、线不乱' },
   { re: /耳机|音箱|扬声器|天猫精灵|小爱同学|小度/, what: '出声的设备，用之前先开盒 / 开机 / 连上，戴好或摆好后才有声音' },
   // 第 49 条：这几类必须排在「衣/裤/裙」「键盘」「收纳」之前，
   // 否则围裙会被写成穿出门的衣服、键盘缝隙刷会被写成电脑外设。
-  { re: /围裙|厨房袖套/, what: '站在灶台前挡油挡水的厨房穿戴，用法是套上颈带、身后系腰带、拉平前片，看的是炒菜时油点溅上前片、脱下挂回墙钩（场景固定在厨房，不是穿出门的穿搭）' },
+  // 第 64 条：围裙不只厨房 —— 做饭、打扫、洗涮、烘焙都是它的真实场合；
+  // 但「挡」这个用途不变，所以仍写成挡油挡水挡灰，而不是穿搭。
+  // 第 68 条：洗衣袋排在「衣」类规则之前 —— 它是装衣服进洗衣机洗的网袋，
+  // 不是穿在身上的衣服，也不是装东西的收纳袋/购物袋。
+  { re: /洗衣袋|洗衣网袋|护洗袋|洗护袋/, cats: ['home', 'cleaning', 'textile'],
+    what: '装衣服进洗衣机洗的网袋，用法是把衣服叠好塞进去、拉链拉到底塞进保护头、放进滚筒关门启动，看的是洗完衣服不变形不缠绕、袋子本身没被搅破（不是背出门的购物袋，也不是收纳袋）' },
+  { re: /围裙|围兜|口水巾|罩衣/, what: '系在身上挡油、挡水、挡灰的穿戴，用法是套上颈带、两条腰带只从身后绕到后腰打结（结和带尾都留在背后，绝不绕回肚子前面）、拉平前片，看的是干活时脏东西落在前片、里面的衣服还干净（做饭、打扫、洗涮、烘焙都能穿，场合是干活的现场，不是出门逛街）' },
+  { re: /袖套|护袖|套袖|冰袖|防晒袖/, what: '套在小臂上挡油挡水的护袖，用法是从手腕推到肘下再翻平上口，看的是炒菜洗碗时油点水花溅在袖套上、里面的袖子还是干的' },
   { re: /键盘.{0,6}(清洁|缝隙|除尘|刷)|键盘刷|缝隙刷|键帽刷/, what: '清理缝隙的刷子，用法是捏住手柄把刷毛顺缝推到底再往回带，看的是刷毛把灰带出来、缝里露出干净底色（不是敲键盘，也不是整机水洗）' },
   { re: /拖把.{0,4}(收纳|架|挂|夹)|扫把.{0,4}(收纳|架|挂|夹)|收纳筐/, what: '把拖把扫把收进角落的收纳筐 / 架，用法是把工具一件件插进筐、推到墙角，看的是地面从散乱变空、工具都立在里面（不是清洁前后的脏净对比）' },
+  // 第 72 条：面具走「氛围 + 魅惑」，不再写成「节庆道具」（那是被锁成节日派对时的说法）。
+  // gate：名字里带圣诞 / 万圣 / 儿童 / 防护字样的面具仍然走下面那条原来的节庆说法。
+  { re: MASK.RE, gate: 'mask', what: MASK.PURPOSE },
   { re: /面具|犄角发箍|节庆头饰/, what: '戴在脸上的节庆或角色道具，用法是双手捧到脸前比对、绑带绕到脑后系好再转头，看的是戴上后的角色感（不是往脸上涂护肤品）' },
   { re: /键盘|鼠标|手写笔|支架|背夹/, what: '配合电脑手机用的外设，用的时候是手在上面操作，看的是按键回弹、跟手和稳固' },
   { re: /台灯|落地灯|灯带|照明/, what: '照明的灯具，用的时候是打开、调亮调暗，看的是光的范围、色温和有没有频闪' },
@@ -1132,7 +1785,9 @@ const PURPOSE_HINTS = [
   { re: /隐形眼镜|护理液|美瞳/, what: '用在眼睛上的护理产品，用法是洗手、取出、浸泡或戴入，绝不能直接对着眼球喷' },
   // 第 61 条：拖鞋类先于通用「鞋」规则。凉拖 / 人字拖 / 穆勒没有鞋带，
   // 写成「系鞋带」会让模型在拖鞋上画鞋带（用户实测翻车点）。
-  { re: FW.SLIPPER,
+  // 第 66 条：拖鞋架 / 鞋垫这类「名字里有拖鞋但不是穿的」必须排除，
+  // 否则用途层会写「踩在脚上的拖鞋」——连用途都错了，整条片子跟着错。
+  { re: FW.SLIPPER, not: FW.NOT_SLIPPER,
     what: '踩在脚上的拖鞋，用法是光脚踩进去、脚后跟压合，在门口 / 浴室 / 居家走动，看的是鞋底防滑与脚背贴合，不是系带的鞋' },
   // 第 62 条：这五条以前都是裸单字（鞋 / 包 / 衣 / 帽 / 猫 / 笔 / 酒），
   // 实测「鞋垫」被写成穿在脚上的鞋、「衣架 / 裤架」被写成穿在身上的衣服、
@@ -1168,7 +1823,6 @@ const PURPOSE_HINTS = [
   // 第 62 条：`茶` 裸单字会把「茶台 / 茶几」写成饮品；`酒` 会把「酒柜 / 酒架 / 酒具」写成喝的。
   { re: /咖啡|茶包|茶叶|花茶|奶茶|果茶|饮料|气泡水|牛奶|(?<!柜|架|具)酒(?!柜|架|具)/,
     cats: ['food', 'liquor', 'drinkware'], what: '喝的饮品，用法是倒出来、加冰或加热、喝一口，看的是流动、气泡和温度' },
-  { re: /礼盒|伴手礼|礼品|礼物|礼袋/, what: '装好礼物送人的礼盒，重点是拆开那一下的惊喜、里面东西摆得整齐，不是普通快递纸箱' },
   { re: /相框|画框|挂钟|装饰画/, what: '摆或挂的装饰，用法是放好 / 挂上，看的是它和空间的搭配' },
   { re: /香薰|蜡烛|精油|扩香|香薰机/, what: '让空间有味道的东西，用法是点上 / 打开，等气味散开，看的是烟、雾和人的反应' },
   { re: /收纳|置物|挂钩|衣架|裤架|裙架|衣钩|裤挂|整理/, what: '收纳用的物件，用法是把东西一件件放进去，看的是容量和整齐' },
@@ -1176,8 +1830,11 @@ const PURPOSE_HINTS = [
 ];
 
 function purposeOf(input = {}, p = {}) {
-  // 商品级覆写最准（睡袋的 purpose 是 REFINE 写死的），先用它
+  // Look 独有：商品级 purpose 覆写最高优先（REFINE 写死的睡袋等不能被卖点带跑）。
   if (p && p.purpose) return p.purpose;
+  // 第 71 条：带「（贴纸）」标记的商品，用途句单独给。
+  // 通用表里贴纸那条含「撕下背纸」，会原样进【商品识别】，模型照着撕就凭空长出一张纸。
+  if (STK.isSticker(input)) return STK.purpose();
   // 先只看「商品名 + 品类 + 形态」：卖点里经常有借来的词（「按着解压」「一秒收纳」
   // 是卖点不是用途），拿它判用途会把圣诞精灵服饰写成解压玩具（第 41 条同款坑）。
   const nameText = [input.name, p.name, p.formLabel, p.catLabel, input.category].filter(Boolean).join(' ');
@@ -1189,15 +1846,24 @@ function purposeOf(input = {}, p = {}) {
   // 之所以被写成宠物用品，就是因为只按字面找「猫」；衣架 / 裤架 / 螺帽 同理。
   // 品类未知（default）时不过闸，否则认不出的商品会连用途都拿不到。
   const cat = String(p.cat || 'default');
-  const gate = (x) => !x.cats || cat === 'default' || x.cats.indexOf(cat) >= 0;
+  // 第 72 条：gate 也要认 mask —— 面具的用途句只在「氛围魅惑」那条 lane 里发，
+  // 带圣诞 / 万圣 / 儿童字样的面具继续用下面那条节庆说法。
+  const gate = (x, text) => {
+    if (x.gate === 'mask' && !MASK.isMask(input)) return false;
+    if (x.gate === 'sticker' && !STK.isSticker(input)) return false;
+    if (x.cats && cat !== 'default' && x.cats.indexOf(cat) < 0) return false;
+    // 第 66 条：排除词优先于用途规则
+    if (x.not && x.not.test(text)) return false;
+    return true;
+  };
   if (pure) {
     for (const x of PURPOSE_HINTS) {
-      if (!gate(x)) continue;
+      if (!gate(x, pure)) continue;
       if (x.re.test(pure)) return x.what;
     }
   }
   for (const x of PURPOSE_HINTS) {
-    if (!gate(x)) continue;
+    if (!gate(x, nameText)) continue;
     if (x.re.test(nameText)) return x.what;
   }
   // 名字和品类都没线索时才参考卖点；品类已经明确的，宁可不说用途，也不许被卖点带跑。
@@ -1205,6 +1871,7 @@ function purposeOf(input = {}, p = {}) {
   const sellText = String(input.sellingPoints || '');
   if (sellText) {
     for (const x of PURPOSE_HINTS) {
+      if (x.not && x.not.test(sellText)) continue;
       if (x.re.test(sellText)) return x.what;
     }
   }
@@ -1378,6 +2045,12 @@ const TROUBLE = [
     setup: '打开抽屉又关上，想找点能嚼的东西。',
     turn: '撕开一包，先闻一下',
     after: '一小袋见底，人满足了。' },
+  // 第 73 条（06b §五.6）：食品兜底「下午三点嘴馋」只对零食成立，
+  // 速食 / 自热 / 方便面 / 酱料命中会很怪，补一条关键词麻烦。
+  { re: /速食|自热|方便面|泡面|速冻|懒人食品|拌饭|调味酱|下饭酱/, name: '饿了但不想点外卖',
+    setup: '外卖翻了三页也没想吃的，肚子已经在叫了。',
+    turn: '拆开、倒热水、盖上等那几分钟',
+    after: '掀开盖子热气冲上来，坐下就吃。' },
   // ---- 家清 / 家务 ----
   { re: /清洁|去污|去油|除垢|一喷|除霉|美缝|污渍/, name: '一处谁都不愿碰的脏',
     setup: '灶台边缘、瓷砖缝、墙角，一层油一层灰，之前一直当没看见。',
@@ -1532,11 +2205,58 @@ const TROUBLE = [
     setup: '雨突然大起来，人往屋檐下躲，手上的东西来不及收。',
     turn: '干脆不躲了，直接走进雨里',
     after: '雨停，抖一下水，里面还是干的。' },
+  // ===== 第 73 条：04 §4 要求补齐的品类兜底麻烦（原来这些品类会掉到通用麻烦上）=====
+  { re: /数据线|充电线|耳机线|线材|缠绕/, name: '线缠成一团',
+    setup: '从包里掏出来，线已经绕成一团，解了两分钟。',
+    turn: '顺手绕好、扣上束线扣，插上就能用',
+    after: '桌面清爽，拿起来就走。' },
+  { re: /圣诞|万圣|派对|布置|装饰|灯串|节日/, name: '布置了半天没有节日感',
+    setup: '东西摆了一桌，看着还是像平时的样子。',
+    turn: '把主件摆到视线正中，灯一开，气氛才立起来',
+    after: '退后一步看，这才像过节。' },
+  { re: /解压|捏捏|按按|指尖|陀螺|魔方|键帽/, name: '越捏越烦躁',
+    setup: '手闲下来就想找点东西按，越按心越乱。',
+    turn: '换一个更顺手的按法，节奏慢下来',
+    after: '指尖有事做，人也坐得住了。' },
+  { re: /清洁|去污|擦|洗|除垢|油污/, name: '擦完还有印子',
+    setup: '来回擦了三遍，斜着光一看还是一道印。',
+    turn: '换一面、顺着一个方向再走一遍',
+    after: '光扫过去，表面是干净的。' },
+  { re: /四件套|被套|床品|毛巾|面料|衣物/, name: '洗完缩水变形',
+    setup: '洗完晾干，边角缩了一圈，怎么铺都不服帖。',
+    turn: '抖开、对角拉平，再铺回去',
+    after: '尺寸回正，垂感还在。' },
+  { re: /白酒|红酒|啤酒|酒|倒酒|宴请/, name: '倒酒洒一身',
+    setup: '瓶口一歪，酒顺着瓶身流到手上。',
+    turn: '用分酒器或杯壁引流，慢慢倒到七分满',
+    after: '杯口干净，桌布没留印子。' },
+  { re: /图书|书籍|绘本|字帖|读物/, name: '买回来吃灰',
+    setup: '书立在新书架上，塑封还没拆。',
+    turn: '拆封、翻到第一页，随手夹上书签',
+    after: '放在手边，睡前真读了两页。' },
   { re: /保温|保冷|冰镇|热水|热饮|恒温|暖手/, name: '等到想喝时已经凉了',
     setup: '忙了两个小时，回头一摸，杯子外壁是凉的。',
     turn: '拧开盖子倒出来，热气顶上来',
     after: '一口下去，人是暖的。' },
-  { re: /便携|随身|折叠|装包|轻便|超轻/, name: '带不出去',
+  // 第 73 条（06b §四.6）：杯壶不能只有「凉了」一条兜底 —— 吸管杯不保温、马克杯本来就不保温，
+  // 硬套「等到想喝时已经凉了」会自相矛盾。按形态加关键词条，走 TROUBLE 现有「关键词优先」机制。
+  { re: /吸管杯|吸管壶|吸管水壶/, name: '想喝时吸管找不着',
+    setup: '手在包里翻了半天，杯子里那根吸管不知道跑哪去了。',
+    turn: '从杯盖侧槽抽出吸管，插进去、按紧',
+    after: '随手拎着走，想喝的时候不用再找。' },
+  { re: /马克杯|咖啡杯|茶杯|咖啡具/, name: '咖啡放凉了还没喝完一口',
+    setup: '一杯咖啡从热放到温，又从温放到凉，桌边的人一直在敲键盘。',
+    turn: '端起来喝掉一大口，再放回垫子上',
+    after: '杯底见了白，人才算真正歇了一下。' },
+  // 第 73 条（06b §一.6）：home 的兜底「东西堆得没处放」只对收纳成立，
+  // 灯具 / 香薰 / 花瓶命中会变得很怪。氛围类给一条自己的关键词条，不新起系统。
+  { re: /香薰|香薰机|蜡烛|花瓶|氛围灯|小夜灯|灯串|落地灯|床头灯/, name: '屋里总觉得差点意思',
+    setup: '灯开着了，房间还是像没收拾完，光打在墙上一片平。',
+    turn: '把它摆到角落的边几上，暖光散开一层',
+    after: '还是这个房间，坐下来就不太想动了。' },
+  // 第 73 条：04 §4 —— 去掉「轻便 / 超轻」，否则跑步鞋、羽绒服的重量卖点会被
+  // 写成「包满了带不出去」。要的是「收纳/携带」这件事本身，不是轻。
+  { re: /便携|随身|折叠|装包|装得下|收纳袋/, name: '带不出去',
     setup: '包已经满了，再塞一样就得舍弃另一样。',
     turn: '把它塞进侧袋，拉链还能拉上',
     after: '出门，包里不鼓。' },
@@ -1558,7 +2278,9 @@ const TROUBLE = [
 // 换了品类也找不到卖点关键词时的兜底：每个品类都有一条"最像它"的麻烦，
 // 保证任何商品进来都不会掉进"下雨"这类通用场景里。
 const TROUBLE_BY_CAT = {
-  digital: '关键时候没电',
+  // 第 73 条：04 §4 —— 数据线/耳机的兜底麻烦改成「线缠成一团」，
+  // 「关键时候没电」仍在（TROUBLE 按关键词优先），只是不再当 digital 的唯一兜底。
+  digital: '线缠成一团',
   drinkware: '等到想喝时已经凉了',
   kitchen: '一顿饭要洗三次锅',
   home: '东西堆得没处放',
@@ -1578,6 +2300,13 @@ const TROUBLE_BY_CAT = {
   tool: '东西坏了没人修',
   maternal: '半夜娃哭到停不下来',
   gift: '送出去拿不出手',
+  // 第 73 条：04 §4 要求补齐的 6 个品类（原表缺 festival/stress/cleaning/textile/liquor/book）
+  festival: '布置了半天没有节日感',
+  stress: '越捏越烦躁',
+  cleaning: '擦完还有印子',
+  textile: '洗完缩水变形',
+  liquor: '倒酒洒一身',
+  book: '买回来吃灰',
   default: '出门前五分钟才发现'
 };
 
@@ -1586,7 +2315,15 @@ const TROUBLE_BY_CAT = {
 const TROUBLE_MOTIF = {
   // 数码 / 电器
   '手机烫到拿不住': ['desk', 'nightshift', 'commute'],
-  '关键时候没电': ['roadtrip', 'commute', 'desk'],
+  // 第 73 条：04 §4 —— 桌面优先（数码产品最常见的场景是桌面，不是自驾）
+  '关键时候没电': ['desk', 'commute', 'roadtrip'],
+  '线缠成一团': ['desk', 'commute', 'nightshift'],
+  '布置了半天没有节日感': ['friends', 'morning', 'kids'],
+  '越捏越烦躁': ['desk', 'nightshift', 'commute'],
+  '擦完还有印子': ['chores', 'kitchen', 'morning'],
+  '洗完缩水变形': ['chores', 'morning', 'weekend'],
+  '倒酒洒一身': ['friends', 'kitchen', 'nightshift'],
+  '买回来吃灰': ['desk', 'morning', 'nightshift'],
   '衬衫全是褶': ['morning', 'commute', 'friends'],
   '眼睛先撑不住了': ['nightshift', 'desk', 'kids'],
   '环境太吵': ['commute', 'desk', 'nightshift'],
@@ -1600,6 +2337,7 @@ const TROUBLE_MOTIF = {
   '一顿饭做完身上全是油点': ['kitchen', 'friends'],
   '下午三点犯困': ['desk', 'nightshift', 'morning', 'commute'],
   '下午三点嘴馋': ['desk', 'nightshift', 'friends', 'kitchen'],
+  '饿了但不想点外卖': ['kitchen', 'nightshift', 'desk'],
   // 家清
   '一处谁都不愿碰的脏': ['kitchen', 'chores', 'friends'],
   '东西堆得没处放': ['morning', 'chores', 'friends', 'desk'],
@@ -1643,6 +2381,9 @@ const TROUBLE_MOTIF = {
   // 通用
   '一场没预兆的雨': ['rainy', 'streetlife', 'commute'],
   '等到想喝时已经凉了': ['desk', 'nightshift', 'commute'],
+  '想喝时吸管找不着': ['workout', 'desk', 'commute'],
+  '咖啡放凉了还没喝完一口': ['desk', 'morning', 'nightshift'],
+  '屋里总觉得差点意思': ['morning', 'friends', 'nightshift'],
   '带不出去': ['commute', 'roadtrip', 'weekend'],
   '被随手一扔': ['kids', 'workout', 'weekend'],
   '穿久了想脱下来': ['workout', 'desk', 'commute'],
@@ -1679,7 +2420,6 @@ const MOTIF_PREFER = [
 
 function conceive(input = {}, variant = 0) {
   let p = {};
-  // 先纠偏再打分/选形态：睡袋被认成帐篷、清洁剂被认成厨具时，不纠正就会推荐错形态
   try { p = refineProduct(productLib.analyze(input), input) || {}; } catch (e) { p = {}; }
   const text = [
     input.name, input.category, input.sellingPoints, input.audience,
@@ -1702,13 +2442,21 @@ function conceive(input = {}, variant = 0) {
     const byCat = TROUBLE_BY_CAT[cat];
     trouble = (byCat && TROUBLE.find(t => t.name === byCat)) || TROUBLE[n % TROUBLE.length];
   }
+  // 第 71 条：贴纸流程里不许出现「撕」。
+  // TROUBLE 表里「车贴」的 turn 是「擦干净、撕背胶、一边压一边刮平」，
+  // 「纹身贴」是「剪下来，湿毛巾压几十秒，撕掉背纸」——这两句会原样进剧情分镜，
+  // 模型照着撕就长出一张纸。带标记时把 turn 统一洗成「擦净 + 对准 + 压平」，setup/after 保留。
+  if (STK.isSticker(input)) {
+    let turn = STK.noPeel(trouble.turn);
+    if (!/按/.test(turn)) turn = '擦干净，把图案对准按上去，一边压一边刮平';
+    trouble = Object.assign({}, trouble, { turn });
+  }
 
   // 场景：商品级偏好 > 麻烦能发生的地方 > 品类适配
   let pool = [];
   const pref = MOTIF_PREFER.find(x => x.re.test(text));
   if (pref) pool = pref.motifs.map(k => MOTIFS.find(m => m.key === k)).filter(Boolean);
-  // 商品级覆写优先：某些商品的麻烦跟品类通用麻烦不是一回事（睡袋 ≠ 冲奶粉）
-  // 必须在 pool 声明之后再改 pool，否则 TDZ 直接抛错
+  // Look 独有：商品级麻烦覆写（睡袋 ≠ 冲奶粉），必须在 pool 声明之后改，否则 TDZ 抛错。
   if (p.trouble && typeof p.trouble === 'object' && p.trouble.name) {
     trouble = p.trouble;
     if (!pool.length) {
@@ -1784,6 +2532,14 @@ function cameraOf(format) {
   return CAMERA_SETS[(format && format.energy) || 'fast'] || CAMERA_SETS.fast;
 }
 
+/** 第 73 条：开场机位（只影响第 1 镜）。种子驱动，与钩子同档轮换。 */
+function openCamOf(format, input, variant) {
+  const set = CAM_OPEN[(format && format.energy) || 'fast'] || CAM_OPEN.fast;
+  if (!set.length) return null;
+  return set[SEED.at(input || {}, variant, set.length, 1)] || set[0];
+}
+
+
 /** 形态的「为什么是它」一句话，写进提示词让模型明白创作意图 */
 function whyOf(format, ctx) {
   const hook = (ctx && (ctx.sell1 || ctx.sell2)) ? `；本次重点让「${ctx.sell1 || ctx.sell2}」在画面里成立` : '';
@@ -1795,6 +2551,113 @@ function whyOf(format, ctx) {
 // 于是场景写成工作台、尺寸写成瑜伽垫。这里对几类高频误判做一次覆盖，
 // 只补拍摄需要的字段（场景/光线/细节/动作/尺寸/人物），不动商品库本身。
 const REFINE = [
+  // ===== 第 72 条：面具 / 脸谱（2026-12-04）=====
+  // 用户原话：「面具你怎么定死在圣诞场景了？取消这个，偏氛围感、魅惑感去走」。
+  // 原来串成 festival → 节日仪式 → 灯串松枝礼物盒 → 仪式感。现在整档换成暗调镜前，
+  // 场景/光/细节/动作/结尾/尺寸/人物全部由 mask.js 给，cat 也改成 mask，
+  // 这样品类行、定格细节、调性兜底都不会再落回「节日派对」。
+  // gate 见 refineProduct()：名字里带圣诞/万圣/儿童/玩具/防护字样的面具整档跳过。
+  {
+    gate: 'mask',
+    test: MASK.RE,
+    patch: MASK.PATCH
+  },
+  // ===== 第 70 条：贴纸（2026-12-03）；第 71 条起只在「（贴纸）」标记时启用 =====
+  // 用户实测：图案四周一圈白底，像把整张方形贴纸连底纸一起糊在车上；改成去背后
+  // 又出现「手里捏一大张白纸撕」的穿模。两次都是同一件事：只要画面里允许出现纸，
+  // 模型就会把它糊在车漆上。所以这五档的 hand/use/steps 一律**没有撕纸**，只有对准 + 压平。
+  // `gate` 见 refineProduct()：名字里没有「（贴纸）」标记时整档跳过，普通汽车用品不受影响。
+  {
+    gate: 'sticker',
+    test: /(车|车身|车尾|尾部|后视镜|车窗|车灯|保险杠|引擎盖|车门|机车|摩托|尾箱).{0,4}贴|车贴|车身贴|拉花|车标贴/,
+    patch: {
+      cat: 'car', catLabel: '汽车用品', form: 'sticker', formLabel: '贴纸（只有图案，无底纸）',
+      scene: '户外停车位或地下车库，车身是画面主体，车漆有自然反光',
+      light: '自然光或车库顶灯，车漆表面有柔和反射，图案边缘能看出贴合',
+      pose: '贴在车漆上，顺着车身弧度，不悬空、不平铺在桌面',
+      detail: '图案边缘与车漆的贴合、车漆纹理与反光在图案边缘的连续、曲面处的轻微形变',
+      hand: '手掌按住图案上缘，顺着车漆往一侧慢慢推过去，压过的地方图案就和漆面贴在一起',
+      use: '把图案对准位置按上去，指腹从中间向两边压平，图案和车漆贴成一体，凑近看边缘没有白边',
+      end: '贴好的图案留在车身上，镜头拉远，图案像原车的一部分',
+      steps: ['把要贴的车身表面擦干净', '把图案对准位置按上去', '指腹从中间向两边压平、赶出气泡', '检查边缘是否贴合'],
+      size: '按真实贴纸尺寸：车尾小贴 10-20cm，车身拉花 40-60cm；与车灯、车牌的比例真实',
+      person: { age: '25-35 岁', dress: '休闲外套，站在车尾或车门旁' },
+      ban: '不出现白色底纸、方形白边、整版连纸一起贴；不出现离型纸、转移膜、整张白纸，不拍撕纸撕膜动作；不把贴纸平铺在桌面展示；不改动车牌与车标'
+    }
+  },
+  {
+    gate: 'sticker',
+    test: /纹身贴|身体贴|临时贴/,
+    patch: {
+      cat: 'beauty', catLabel: '美妆个护', form: 'temp-tattoo', formLabel: '纹身贴（临时贴）',
+      scene: '室内自然光下的手臂或小臂近景，旁边有毛巾和水盆',
+      light: '窗光斜照，皮肤有自然高光',
+      pose: '贴在皮肤上，随手臂弧度，不悬空、不平铺在桌面',
+      detail: '图案边缘与皮肤的贴合、皮肤纹理在图案边缘的连续',
+      hand: '湿毛巾在图案上按压几十秒，指腹从中间向两边压平，图案转印到皮肤上',
+      use: '按压、压平，图案留在皮肤上，用水冲过仍然完整',
+      end: '抬手转动一下，图案跟着皮肤一起动，边缘没有白边',
+      steps: ['把贴的位置擦干净', '把图案贴在位置、湿毛巾按压', '指腹从中间向两边压平', '晾干后看边缘'],
+      size: '按真实纹身贴尺寸：小图案 3-6cm，大图案 8-15cm',
+      person: { age: '20-30 岁', dress: '短袖，露出手臂' },
+      ban: '不出现白色底纸与方形白边；不出现离型纸、整张白纸，不拍撕纸动作；不拍成真的纹身针刺入皮肤；不做血腥画面'
+    }
+  },
+  {
+    gate: 'sticker',
+    test: /墙贴|门贴|柜贴|瓷砖贴|橱窗贴|玻璃贴|壁画/,
+    patch: {
+      cat: 'home', catLabel: '家居', form: 'sticker', formLabel: '贴纸（只有图案，无底纸）',
+      scene: '家里一面干净的白墙 / 门板 / 瓷砖面，旁边有真实生活物件',
+      light: '室内自然光或顶灯，墙面有轻微明暗层次',
+      pose: '贴在墙面上，顺着墙面平整铺开，不悬空、不平铺在桌面',
+      detail: '图案边缘与墙面的贴合、墙面纹理在图案边缘的连续',
+      hand: '把图案贴住一角，用刮板或手掌向另一侧压平、赶出气泡',
+      use: '从一角开始压，一路压平，图案和墙面贴成一体，边缘没有白边',
+      end: '退后两步看整面墙，图案像本来就在墙上',
+      steps: ['把墙面擦干净', '把图案贴住一角', '向另一侧压平气泡', '退后看整体效果'],
+      size: '按真实墙贴尺寸：小贴 10-20cm，整面墙贴 60-120cm；与门框、开关比例真实',
+      person: { age: '25-35 岁', dress: '家居服' },
+      ban: '不出现白色底纸、方形白边、整版连纸一起贴；不出现离型纸、整张白纸，不拍撕纸动作；不把贴纸平铺在地板展示'
+    }
+  },
+  {
+    gate: 'sticker',
+    test: /手账贴|手帐贴|文具贴|卡通贴|笔记本贴|贴纸本|创意贴纸|儿童贴纸/,
+    patch: {
+      cat: 'office', catLabel: '文具办公', form: 'sticker', formLabel: '贴纸（只有图案，无底纸）',
+      scene: '书桌前的本子 / 手账封面，台灯暖光，旁边有笔和小物',
+      light: '台灯暖光加窗光，纸面有轻微质感',
+      pose: '贴在本子封面或内页上，顺着纸面铺平，不悬空、不平铺成一整张纸',
+      detail: '图案边缘与纸面的贴合、纸纤维纹理在图案边缘的连续',
+      hand: '把图案对准位置按上去，用指腹压平',
+      use: '按、压平，图案和纸面贴成一体，边缘没有白边',
+      end: '合上本子再翻开，图案还在原位，边缘干净',
+      steps: ['翻到要贴的那一页', '把图案对准位置按上去', '用指腹压平', '合上本子再翻开看'],
+      size: '按真实贴纸尺寸：单张 2-6cm，整版约 A6-A5',
+      person: { age: '18-28 岁', dress: '日常便服' },
+      ban: '不出现白色底纸、方形白边、整版连纸一起贴；不出现离型纸、整张白纸，不拍撕纸动作；不把贴纸拍成一叠散落的纸片'
+    }
+  },
+  {
+    // 兜底：其它「只有图案的贴纸」（手机贴 / 电脑贴 / 行李箱贴 / 头盔贴 / 冰箱贴纸…）。
+    // 不写 cat，沿用商品库判定的品类；只把场景和动作从「平铺展示」改成「贴在表面上」。
+    gate: 'sticker',
+    test: STK.STICKER,
+    patch: {
+      form: 'sticker', formLabel: '贴纸（只有图案，无底纸）',
+      scene: '要贴的那个物件表面旁边，真实的生活台面或手持环境',
+      light: '自然光或室内顶灯，物件表面有真实反光',
+      pose: '贴在物件表面上，顺着表面弧度，不悬空、不平铺在桌面',
+      detail: '图案边缘与表面的贴合、表面纹理在图案边缘的连续',
+      hand: '把图案对准位置按上去，指腹从中间向两边压平',
+      use: '对准、压平，图案和表面贴成一体，边缘没有白边',
+      end: '贴好的图案留在物件上，镜头拉远，像原厂印上去的',
+      steps: ['把表面擦干净', '把图案对准位置按上去', '从中间向两边压平', '看边缘是否贴合'],
+      size: '按真实贴纸尺寸：小贴 3-10cm，大贴 20-40cm，与物件比例真实',
+      ban: '不出现白色底纸、方形白边、整版连纸一起贴；不出现离型纸、整张白纸，不拍撕纸动作；不把贴纸平铺在桌面展示'
+    }
+  },
   {
     test: /泳衣|泳装|比基尼|连体泳|分体泳/,
     patch: {
@@ -1811,8 +2674,27 @@ const REFINE = [
       ban: '健康自然展示，不做身体局部特写、不摆挑逗姿态、不低俗；不做危险水域动作'
     }
   },
+  // 第 64 条：洗衣液 / 洗衣凝珠 / 柔顺剂是「洗衣服」，不是「喷剂擦灶台」。
+  // 以前它们和厨房去油污挤在同一条规则里，凝珠的提示词被写成「喷头对准油污按下、泡沫覆盖」，
+  // 画面里根本没有喷头。这条必须排在油污规则前面。
   {
-    test: /清洁剂|去油污|去污|除垢|除菌|洗衣液|洁厕|油污净/,
+    test: /洗衣液|洗衣凝珠|洗衣粉|洗衣球|洗衣皂|内衣皂|留香珠|柔顺剂|衣物除菌|衣物护理|衣领净|爆炸盐/,
+    patch: {
+      cat: 'cleaning', catLabel: '家清日化', form: 'laundry', formLabel: '洗衣 / 衣物洗涤',
+      scene: '卫生间或阳台的洗衣机旁，台面上有一筐待洗的衣服和一只量杯',
+      light: '室内白光 5000K，洗衣机门上的反光自然',
+      pose: '立在洗衣机台面上或由手拿着，不悬空',
+      detail: '瓶口 / 袋口的封口、液体倒出时的挂壁、溶解时的变化、洗净后织物的纹理',
+      hand: '抓一颗凝珠 / 倒一杯洗衣液放进洗衣槽，再关上舱门按下启动',
+      use: '衣物洗好取出，抖开一件，在光下看纤维的干净与蓬松，凑近闻一下',
+      end: '洗好的衣服叠在筐里，旁边放着这瓶 / 这盒',
+      size: '瓶身 20-30cm 或盒装 15-20cm，单手可拿；凝珠直径约 2-3cm，与掌心比例真实',
+      person: { age: '28-40 岁', dress: '家居服，袖子挽起' },
+      ban: '不说「永久除菌 / 百分百去渍」；不拍霉斑虫害；不把凝珠拍成糖果、不出现误食暗示'
+    }
+  },
+  {
+    test: /清洁剂|去油污|去污|除垢|除菌|洁厕|油污净/,
     patch: {
       cat: 'cleaning', catLabel: '家清日化', form: 'cleaner', formLabel: '清洁剂',
       scene: '真实厨房：灶台旁与瓷砖墙面有积存的油污，旁边有抹布和锅具',
@@ -1844,7 +2726,51 @@ const REFINE = [
     }
   },
   {
+    // 第 66 条：拖鞋 / 棉拖 / 浴室拖先于通用「鞋」规则。
+    // 第 61 条在 forms/apparel.js 加了 prio 82 的 slipper 商品形态，
+    // 但这一层后来加了无排除词的 /鞋/ 覆盖，把 slipper 又打回 shoes，
+    // 场景退回「真实户外路面」、动作链变成「系鞋带 / 上下台阶 / 踮脚」，
+    // 成片就成了「穿着拖鞋跑到街上」。这里按真实穿法分两档补回来：
+    //  · 棉拖 / 浴室拖 / 居家拖 → 只在门口和室内
+    //  · 凉拖 / 人字拖 / 洞洞鞋 → 可以外穿，但走不是跑
+    test: FW.SLIPPER_IN,
+    not: FW.NOT_SLIPPER,
+    patch: {
+      cat: 'apparel', catLabel: '鞋履', form: 'slipper', formLabel: '拖鞋',
+      scene: '玄关地垫 / 客厅木地板 / 浴室门口，地面干净干燥',
+      light: '室内自然光加一点窗光，地面有柔和反射，不刺眼',
+      pose: '双脚光脚踩进去，成对摆在门口地垫上',
+      detail: '鞋面的绒面或织物纹理与厚度、鞋底的防滑纹路、脚后跟压合处的形变',
+      hand: '单手把一只拖鞋从门口地上拎起来，拇指按一下鞋面看回弹，再放回地垫摆正',
+      use: '光脚从后方踩进去，脚趾到位、脚后跟压一下贴合，在客厅地板上走两步停下',
+      end: '停在玄关地垫前，一双拖鞋在画面下方，鞋头朝外摆整齐',
+      size: '鞋长约 24-30cm，与真人脚长一致，左右成对；不出现船一样大的拖鞋',
+      person: { age: '22-35 岁', dress: '居家短裤或宽松长裤，裤脚不拖地' },
+      ban: '不要穿到街道或户外路面，不要跑步、不要上下楼，不要出现鞋带或鞋舌，不要只穿一只'
+    }
+  },
+  {
+    test: FW.SLIPPER,
+    not: FW.NOT_SLIPPER,
+    patch: {
+      cat: 'apparel', catLabel: '鞋履', form: 'slipper', formLabel: '拖鞋',
+      scene: '玄关门口 / 夏日街边的阴凉处，地面干净干燥',
+      light: '自然侧光，鞋面有真实反光，地面有淡淡接触阴影',
+      pose: '光脚踩进去，夹趾带或宽幅带贴住脚背，成对摆在地面上',
+      detail: '鞋面的带子与鞋床的连接、鞋底的防滑纹路、脚趾夹持处的贴合',
+      hand: '单手把一只拖鞋从地上拎起来，拇指按一下带子看回弹，再放回地面摆正',
+      use: '光脚踩进去，带子贴住脚背，在门口或街边走两步停下',
+      end: '停在原地，一双拖鞋在画面下方，鞋头朝同一方向摆整齐',
+      size: '鞋长约 24-30cm，与真人脚长一致，左右成对；不出现巨型拖鞋',
+      person: { age: '22-35 岁', dress: '夏日短裤或宽松长裤，裤脚不拖地' },
+      ban: '不要跑步、不要穿去爬山或运动场，不要出现系鞋带动作，不要只穿一只'
+    }
+  },
+  {
+    // 第 66 条：鞋垫 / 鞋柜 / 拖鞋架 / 鞋带这些「名字里有鞋但不是穿的」，
+    // 以前也被这条 /鞋/ 覆盖成 shoes，提示词写「穿在脚上走」直接穿帮。
     test: /鞋|靴|拖鞋|运动鞋|高跟鞋/,
+    not: FW.NOT_SLIPPER,
     patch: {
       cat: 'apparel', catLabel: '鞋履', form: 'shoes', formLabel: '鞋',
       scene: '真实户外路面（人行道/石板路）+ 室内玄关',
@@ -1860,9 +2786,8 @@ const REFINE = [
     }
   },
   {
-    // 车顶行李箱 / 后备箱收纳：本质是汽车用品，不是通勤箱包。
-    // 第 49 条判错现场：词库已经判成 car，却被下面「行李箱 → 箱包」的 REFINE 抢回去，
-    // 结果成片变成「背着行李箱走街拍」。必须排在箱包规则前面。
+    // Look 独有（第 49 条判错现场）：车顶行李箱本质是汽车用品，
+    // 必须排在下面「行李箱 → 箱包」规则前面，否则又被抢成「背着行李箱走街拍」。
     test: /车顶箱|车顶行李|车顶架|后备箱|车载收纳/,
     patch: {
       cat: 'car', catLabel: '汽车用品', form: 'car-mount', formLabel: '汽车用品',
@@ -1874,8 +2799,7 @@ const REFINE = [
       use: '装上车、扣紧锁扣、上路后的稳固状态',
       end: '关上车顶箱/后备箱，锁扣扣好',
       size: '按真实车载尺寸，与车身比例一致，不出现能装下人的巨型箱',
-      person: { age: '26-40 岁', dress: '休闲出行装，站在车旁' },
-      ban: '不要把车顶箱拍成背在身上的行李箱、不要走街拍穿搭；不遮挡车牌'
+      ban: '不把车顶箱当手提行李箱背着走、不装在轿车车顶以外的奇怪位置'
     }
   },
   {
@@ -1919,11 +2843,18 @@ function refineProduct(p, input = {}) {
   const base = p || {};
   const text = [input.name, input.category, input.sellingPoints, base.name, base.core, base.formLabel].filter(Boolean).join(' ');
   for (const r of REFINE) {
-    if (r.test.test(text)) {
-      return Object.assign({}, base, r.patch, { refined: true });
-    }
+    // 第 71 条：gate='sticker' 的档只在名字带「（贴纸）」标记时生效。
+    // 不带标记的「汽车贴纸 / 墙贴 / 手账贴」继续走原来的品类档，输出一字不变。
+    if (r.gate === 'sticker' && !STK.isSticker(input)) continue;
+    // 第 72 条：gate='mask' 的档只对「不带节日 / 儿童 / 防护字样」的面具生效。
+    if (r.gate === 'mask' && !MASK.isMask(input)) continue;
+    if (!r.test.test(text)) continue;
+    // 第 66 条：排除词优先于覆盖规则。鞋垫 / 鞋柜 / 拖鞋架不能被 /鞋/ 覆盖成
+    // 「穿在脚上走」；这一条和第 62 条的「错位比缺词更可怕」是同一口径。
+    if (r.not && r.not.test(text)) continue;
+    return Object.assign({}, base, r.patch, { refined: true });
   }
   return Object.assign({}, base, { refined: false });
 }
 
-module.exports = { FORMATS, MOTIFS, TROUBLE, TROUBLE_BY_CAT, TROUBLE_MOTIF, CAT_HINTS, CAT_LABEL, CAT_FORM, END_BIT, CAT_OVERRIDES, REFINE, MOTIF_PREFER, PURPOSE_HINTS, AMBIENT, purposeOf, ambientOf, endbitOf, catOf, CAMERA_SETS, CAT_ORDER, LOOKS, rankFormats, rankFormatsDetailed, decide, pickFormat, cameraOf, whyOf, lookOf, fill, refineProduct, conceive, buildFree, SELL_BOOST, AUDIENCE_BOOST };
+module.exports = { FORMATS, MOTIFS, TROUBLE, TROUBLE_BY_CAT, TROUBLE_MOTIF, CAT_HINTS, CAT_LABEL, CAT_FORM, END_BIT, CAT_OVERRIDES, REFINE, MOTIF_PREFER, PURPOSE_HINTS, AMBIENT, purposeOf, ambientOf, endbitOf, catOf, CAMERA_SETS, CAM_OPEN, CAT_ORDER, LOOKS, rankFormats, rankFormatsDetailed, decide, pickFormat, cameraOf, openCamOf, whyOf, lookOf, fill, refineProduct, conceive, buildFree, SELL_BOOST, AUDIENCE_BOOST, STICKER_BAN_FORMATS };

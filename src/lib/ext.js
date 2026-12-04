@@ -10,6 +10,11 @@ const { Store } = require('./store');
 const { Pipeline } = require('./pipeline');
 const { DEFAULT_ANCHORS } = require('./driver');
 const { collectMedia, emptyHint, readDocText } = require('./media');
+// 额度四级机制（重建版第 69 条）：配置 / 三本账 / 估算 / 状态机各一块，ext 只做装配
+const QCFG = require('./quota-config');
+const QSTORE = require('./quota-store');
+const QEST = require('./quota-estimate');
+const QSTATUS = require('./quota-status');
 
 function ensureDir(d) { fs.mkdirSync(d, { recursive: true }); return d; }
 function stamp() {
@@ -37,7 +42,9 @@ function create(deps) {
     imageMode: 'doubao',
     anchors: {},
     autoSwitchToBoard: true,
-    keepBoardFront: true // 任务看板留在前台，豆包页面挪到窗口外后台执行
+    keepBoardFront: true, // 任务看板留在前台，豆包页面挪到窗口外后台执行
+    // 额度（第 69 条）：平台上限 / 重置周期允许现场覆盖，默认值在 lib/quota-config.js
+    quota: { platforms: {} }
   };
   let config = { ...DEFAULT_CONFIG };
   try {
@@ -232,17 +239,81 @@ function create(deps) {
     } catch (e) { return ''; }
   }
 
+  // ---------- 额度四级状态（第 69 条）----------
+  // 平台上限 / 重置周期允许在 config.json 的 quota.platforms 里覆盖
+  const quotaCfg = () => (config.quota && config.quota.platforms) || {};
+
+  /** 一次性快照（任务记录 + 真实读数账本），避免 17 个账号各读一遍磁盘 */
+  function quotaSnapshot(now = Date.now()) {
+    let tasks = [];
+    try { tasks = store.all() || []; } catch (e) { tasks = []; }
+    let readings = [];
+    try { readings = QSTORE.all(USER_DIR, 'readings'); } catch (e) { readings = []; }
+    return { tasks, readings, now };
+  }
+
+  function latestOf(readings, account, platform) {
+    const id = String(account || '');
+    for (let i = readings.length - 1; i >= 0; i--) {
+      const r = readings[i];
+      if (!r || String(r.account || '') !== id) continue;
+      if (platform && r.platform && r.platform !== platform) continue;
+      return r;
+    }
+    return null;
+  }
+
+  /** 最近一条**成功采集到数字**的读数（未采集记录不算，定向核对靠它判「多久没读到了」） */
+  function latestCollectedOf(readings, account, platform) {
+    const id = String(account || '');
+    for (let i = readings.length - 1; i >= 0; i--) {
+      const r = readings[i];
+      if (!r || String(r.account || '') !== id) continue;
+      if (platform && r.platform && r.platform !== platform) continue;
+      if (typeof r.reading === 'number' && Number.isFinite(r.reading)) return r;
+    }
+    return null;
+  }
+
+  /** 一个账号的四级状态（估算只参与排序/预警；耗尽只认有效期内标记） */
+  function quotaStatusOf(a, ctx) {
+    if (!a) return null;
+    const snap = ctx || quotaSnapshot();
+    const platform = QCFG.platformOf(a);
+    const estimate = QEST.estimate({ tasks: snap.tasks, account: a, platform, now: snap.now, overrides: quotaCfg() });
+    const latest = latestOf(snap.readings, a.id, platform);
+    return { estimate, latest, status: QSTATUS.statusOf({ account: a, now: snap.now, estimate, latest }) };
+  }
+
   function accountsForPipeline() {
-    const today = todayKey();
+    sweepQuotaExpiry();                 // 到重置点的标记先转「已过期」，再算状态
+    const snap = quotaSnapshot();
+    // Look 独有：仍按当前平台开关过滤；被任务占用的号继续由 filterByActive 跳过
     const only = activePlatform();
     const busy = new Set();
     try { if (pipeline && pipeline.busyIds) for (const id of pipeline.busyIds()) busy.add(id); } catch (e) {}
-    return require('./providers').filterByActive(loadAccounts(), only, busy)
-      .map(a => ({
+    const list = require('./providers').filterByActive(loadAccounts(), only, busy);
+    return list.map(a => {
+      const q = quotaStatusOf(a, snap);
+      const st = q.status;
+      const exhausted = st.level === QCFG.LEVELS.EXHAUSTED;
+      const real = latestCollectedOf(snap.readings, a.id, QCFG.platformOf(a));
+      return {
         ...a,
-        badge: a.pending ? 'pending'
-          : (a.quotaDate === today ? 'quota' : (badges.get(a.id) || 'online'))
-      }));
+        badge: a.pending ? 'pending' : (exhausted ? 'quota' : (badges.get(a.id) || 'online')),
+        // 显式的耗尽结论：调度只认这个布尔，不许再靠 quotaAt 是否为空去猜
+        quotaExhausted: exhausted,
+        quotaLevel: st.level,
+        quotaLevelLabel: st.label,
+        quotaSource: st.source,
+        quotaAt: st.at || null,
+        quotaRemaining: st.remaining == null ? null : st.remaining,
+        quotaLimit: st.limit == null ? null : st.limit,
+        quotaExpiresAt: st.expiresAt || null,
+        quotaLastRealAt: real ? Number(real.at) : null,
+        quotaNote: exhausted ? (a.quotaNote || '今日视频额度已用完') : ''
+      };
+    });
   }
 
   const todayKey = () => {
@@ -250,34 +321,85 @@ function create(deps) {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
-  // 记下「这个号今天的视频额度用完了」，选中账号时自动跳过它（第二天自动恢复）
-  function markQuota(accountId, note) {
+  /**
+   * 标记「这个号额度耗尽」。必须带生效时间 + 所属平台 + 来源；
+   * 到期时间按平台重置周期算（配置在 lib/quota-config.js），到点自动过期，而不是人工解封。
+   * Look 兼容：不传 opts 时按手动来源处理，旧调用点不必改。
+   * @param {object} opts {source:'fail-signal'|'manual', at, expiresAt}
+   */
+  function markQuota(accountId, note, opts = {}) {
     const list = loadAccounts();
     const a = list.find(x => x.id === accountId);
     if (!a) return false;
-    a.quotaDate = todayKey();
+    const platform = QCFG.platformOf(a);
+    const at = Number(opts.at) || Date.now();
+    const source = opts.source || QCFG.SOURCES.FAIL_SIGNAL;
+    a.quotaDate = todayKey();          // 兼容旧字段（侧栏/旧数据仍会读）
+    a.quotaAt = at;
+    a.quotaPlatform = platform;
+    a.quotaSource = source;
+    a.quotaExpiresAt = Number(opts.expiresAt) || QCFG.nextResetAt(platform, at, quotaCfg());
     a.quotaNote = note || '今日视频额度已用完';
     try { saveAccounts(list); } catch (e) {}
+    QSTORE.recordMark(USER_DIR, {
+      account: accountId, platform, type: 'mark', source,
+      at, expiresAt: a.quotaExpiresAt, note: a.quotaNote
+    });
     pushToRenderer('accounts:changed', { id: accountId, quota: a.quotaNote });
-    log(`[账号] ${a.label || accountId} 标记为今日额度用完`);
+    log(`[额度] ${a.label || accountId} 标记为耗尽（来源：${QCFG.sourceLabel(source)}；`
+      + `${QCFG.resetLabel(platform, quotaCfg())} 重置后自动过期，到期前只增不清）`);
     return true;
   }
 
-  // 反向操作：真的确认这个号又有额度了（比如当天开通了订阅）才清标记。
-  // **当前没有任何自动路径会调它** —— 教训：「页面没看到横幅」不等于「有额度」，
-  // 横幅只在被拒的那条对话里出现，切到新对话/重启后页面干干净净，一按键就把
-  // 真没额度的号全清成「在线」，调度立刻把它们派出去，又白等到超时。
-  // 要清，必须是人工确认过的单号操作（侧栏右键徽标 / 「额度核对」不解封）。
-  function clearQuota(accountId, why) {
+  /**
+   * 解除耗尽标记。两条路共用这个函数，但**日志与账本必须能区分**：
+   *   · source='manual'      —— 人工确认后点侧栏右键解除（唯一的人工通道）
+   *   · source='auto-expire' —— 到达平台重置点自动过期（不是解封，是结论到期）
+   * 历史标记不删：不论哪条路，都在 marks 账本留一条 clear 记录。
+   */
+  function clearQuota(accountId, why, opts = {}) {
     const list = loadAccounts();
     const a = list.find(x => x.id === accountId);
-    if (!a || !a.quotaDate) return false;
+    if (!a) return false;
+    const had = !!(a.quotaAt || a.quotaDate);
+    const platform = QCFG.platformOf(a);
+    const source = opts.source === 'auto-expire' ? 'auto-expire' : 'manual';
+    const expiresAt = a.quotaExpiresAt || null;
     delete a.quotaDate;
+    delete a.quotaAt;
     delete a.quotaNote;
+    delete a.quotaSource;
+    delete a.quotaExpiresAt;
+    delete a.quotaPlatform;
     try { saveAccounts(list); } catch (e) {}
+    if (had) {
+      QSTORE.recordMark(USER_DIR, {
+        account: accountId, platform, type: 'clear', source,
+        at: Date.now(), expiresAt, note: why || ''
+      });
+    }
     pushToRenderer('accounts:changed', { id: accountId, quota: '' });
-    log(`[账号] ${a.label || accountId} 额度标记已清除（${why || '人工解除'}）`);
-    return true;
+    if (had) {
+      log(source === 'auto-expire'
+        ? `[额度] ${a.label || accountId} 耗尽标记到期自动过期（到达重置点，恢复可调度；历史标记保留）`
+        : `[额度] ${a.label || accountId} 耗尽标记已人工解除（${why || '人工确认'}）`);
+    }
+    return had;
+  }
+
+  // 到重置点的标记自动转「已过期」。30 秒节流，只动本地账本、不碰页面。
+  let quotaSweepAt = 0;
+  function sweepQuotaExpiry(force) {
+    const now = Date.now();
+    if (!force && now - quotaSweepAt < 30000) return [];
+    quotaSweepAt = now;
+    let list = [];
+    try { list = loadAccounts(); } catch (e) { return []; }
+    const expired = list.filter(a => QSTATUS.expiredMark(a, now));
+    for (const a of expired) {
+      clearQuota(a.id, '到达重置点（' + QCFG.resetLabel(QCFG.platformOf(a), quotaCfg()) + '）', { source: 'auto-expire' });
+    }
+    return expired.map(a => a.id);
   }
 
   // 额度巡检只对豆包号有意义：Look 支持自建平台（WorkBuddy / 通用网页），
@@ -291,47 +413,106 @@ function create(deps) {
     return prov.kind === 'doubao';
   }
 
-  // ---------- 额度核对 ----------
-  // 为什么必须整页扫：额度用完的提示是**对话里的系统提示块**（下面挂「开通豆包订阅」），
-  // 既不是 message_text_content，也不一定是最后一条消息 —— 只在跑任务时读 lastMsg
-  // 才碰得到它，号闲着的时候侧栏就一直显示「在线」，调度继续往没额度的号上派任务。
-  //   · 自动巡检（启动后 + 每 5 分钟）和手动核对都**只增不清**：
-  //     页面挂着横幅 = 这个号今天确实没额度 → 标成「今日额度用完」。
-  //   · 反过来不成立：页面没横幅**不代表**有额度。所以「核对」不能用「没看到提示」解封。
-  //   · 标记只按天失效：quotaDate 一到第二天自动不算（豆包额度每天刷新）。
-  const quotaAuditAt = new Map();
+  // ---------- 额度核对（只剩「手动全量」+「单号定向」，不再是常规数据来源）----------
+  // 第 69 条：额度以「任务里顺手读」（被动采集）为主。这里两个入口都不新增页面跳转：
+  //   · 手动全量：用户点界面「额度核对」才跑，只遍历**已经存在**的账号视图（viewPool），绝不新建页面；
+  //   · 单号定向：某号 >24h 没有真实读数、又马上要派重要任务时，对该号看一眼，30 分钟节流。
+  // 启动后 / 每 5 分钟的自动全量巡检已删除：多账号频繁跳页容易触发风控，而答案本来就在任务页上。
+  // 铁律不变：
+  //   · 只增不清：页面挂着横幅 = 确凿没额度 → 标记耗尽；
+  //   · 页面没横幅 ≠ 有额度：绝不据此解封，只记「本次未采集」；
+  //   · 耗尽标记带到期时间，到重置点自动过期（账本 source=auto-expire，与人工解封可区分）。
+  const quotaAuditAt = new Map();   // 单号节流（定向核对 / 手动核对共用）
   let quotaAuditing = false;
 
-  async function auditQuota({ ids = null, reason = '定时核对' } = {}) {
-    if (quotaAuditing) return { skipped: true, checked: 0, marked: [], cleared: [] };
+  /** 一次采集结果落账：读到数字 → 真实读数；没读到 → 本次未采集（reading=null，不记 0） */
+  function recordQuotaReading(accountId, meter, opts = {}) {
+    const a = loadAccounts().find(x => x.id === accountId);
+    if (!a) return null;
+    const platform = QCFG.platformOf(a);
+    const source = opts.source || QCFG.SOURCES.PASSIVE;
+    const n = meter && meter.remaining != null ? Number(meter.remaining) : NaN;
+    const reading = Number.isFinite(n) && n >= 0 ? n : null;
+    const rec = QSTORE.recordReading(USER_DIR, {
+      account: accountId, platform, reading, source,
+      at: Number(opts.at) || Date.now(),
+      note: (meter && meter.sample) || opts.note || ''
+    });
+    if (reading == null) {
+      log(`[额度] ${a.label || accountId} 本次未采集（页面没有剩余次数字样，不记 0、不标记耗尽）`);
+    } else {
+      log(`[额度] ${a.label || accountId} 读到剩余 ${reading} 次（${QCFG.sourceLabel(source)}）`);
+      // 拿到真实读数立刻校准：估算只是参考，偏差持续偏大就提示「口径可能已变」，让人核对上限配置
+      try {
+        const pairs = QSTORE.pairsForCalibration(USER_DIR, accountId, 5);
+        const d = QEST.driftOf(pairs, { limit: QCFG.limitFor(platform, quotaCfg()) });
+        if (d.drift) {
+          log(`[额度] ${a.label || accountId} ${d.msg}`);
+        } else if (pairs.length) {
+          const c = QEST.calibrate(pairs[0]);
+          if (c) log(`[额度] ${a.label || accountId} 校准：真实 ${c.reading} / 估算 ${c.estimate}（偏差 ${c.delta > 0 ? '+' : ''}${c.delta}，仅记录不改上限）`);
+        }
+      } catch (e) {}
+    }
+    return rec;
+  }
+
+  /** 本地估算落账（只进 estimates 账本，与真实读数彻底分开） */
+  function recordQuotaEstimate(accountId, est) {
+    if (!est) return null;
+    return QSTORE.recordEstimate(USER_DIR, {
+      account: accountId,
+      platform: est.platform,
+      used: est.used,
+      limit: est.limit,
+      remaining: est.remaining,
+      at: est.at,
+      basis: est.basis
+    });
+  }
+
+  async function auditQuota({ ids = null, reason = '手动核对' } = {}) {
+    if (quotaAuditing) return { skipped: true, checked: 0, marked: [], cleared: [], missed: 0, readings: 0 };
     quotaAuditing = true;
     const { Driver } = require('./driver');
-    const today = todayKey();
-    const out = { checked: 0, marked: [], cleared: [], quiet: 0, skipped: 0 };
+    const out = { checked: 0, marked: [], cleared: [], quiet: 0, missed: 0, readings: 0, skipped: 0 };
+    const source = (reason === '手动核对' || reason === '定向核对') ? QCFG.SOURCES.MANUAL : QCFG.SOURCES.PASSIVE;
     try {
       const list = loadAccounts();
       const targets = (Array.isArray(ids) && ids.length ? ids : list.map(a => a.id))
-        .filter(id => viewPool.has(id));
+        .filter(id => viewPool.has(id));      // 只读已存在的页面，绝不为了核对新建/跳转页面
       for (const id of targets) {
         const acc = list.find(a => a.id === id);
         if (!acc || acc.pending) { out.skipped++; continue; }
+        // Look 独有：自建平台（WorkBuddy / 通用网页）没有「今日视频生成额度」概念，误标会把好号永久跳过
         if (!isDoubaoAccount(acc)) { out.skipped++; continue; }
-        // 只有「定时核对」受 60s 节流限制：启动核对 / 手动核对都要真的看一眼，
-        // 否则启动那一刻所有号刚被页面加载核过，全被跳过 → 一行日志都没有，等于没核。
+        // 保留 Look 的 60s 节流口径：只在旧的「定时核对」理由下生效（main.js 页面加载触发走 PASSIVE）
         if (reason === '定时核对' && Date.now() - (quotaAuditAt.get(id) || 0) < 60000) { out.skipped++; continue; }
         const view = viewPool.get(id);
         if (!view || !view.webContents || view.webContents.isDestroyed()) { out.skipped++; continue; }
-        let r = null;
+        let meter = null, banner = null;
         try {
           const drv = new Driver(view, { log: () => {}, accountId: id });
-          r = await drv.quotaBanner();
-        } catch (e) { r = null; }
+          meter = await drv.quotaMeter();       // 先读数字（纯读取，不点菜单不跳页）
+          banner = await drv.quotaBanner();     // 再看有没有「已用完」横幅
+        } catch (e) { meter = null; banner = null; }
         quotaAuditAt.set(id, Date.now());
-        if (!r) { out.skipped++; continue; }
+        if (!meter && !banner) { out.skipped++; continue; }
         out.checked++;
-        if (r.hit) {
-          if (acc.quotaDate !== today) {
-            markQuota(id, '今日视频生成额度已用完（页面提示）');
+        if (meter && meter.found) {
+          recordQuotaReading(id, meter, { source });
+          out.readings++;
+        } else {
+          recordQuotaReading(id, null, { source });   // 本次未采集：不记 0
+          out.missed++;
+        }
+        if (banner && banner.hit) {
+          if (!QSTATUS.validExhausted(acc, Date.now())) {
+            // 横幅是确凿的「没额度」证据 → 记一条 0 的真实读数 + 标耗尽（带到期时间）
+            if (meter && meter.found) {
+              recordQuotaReading(id, { remaining: 0, sample: banner.sample }, { source: QCFG.SOURCES.FAIL_SIGNAL });
+            }
+            markQuota(id, '今日视频生成额度已用完（页面提示）', { source: QCFG.SOURCES.FAIL_SIGNAL });
             out.marked.push(acc.label || id);
           }
         } else {
@@ -343,18 +524,30 @@ function create(deps) {
       log('[额度核对] 异常: ' + (e && e.message || e));
     } finally { quotaAuditing = false; }
     // 每次核对都留一行日志：没变化也打，方便在 app-run.log 里确认「核对真的跑了」
-    if (out.checked > 0 || reason === '手动核对') {
-      log(`[额度核对] ${reason}：检查 ${out.checked} 个账号（跳过 ${out.skipped} 个），页面明确提示额度用完 ${out.marked.length} 个`
-        + (out.marked.length ? `（${out.marked.join('、')}）` : '')
-        + `，页面无提示 ${out.quiet} 个（不代表有额度，保持原状态）`);
-    }
+    log(`[额度核对] ${reason}：检查 ${out.checked} 个账号（跳过 ${out.skipped}），读到真实读数 ${out.readings} 个、`
+      + `本次未采集 ${out.missed} 个，页面明确提示耗尽 ${out.marked.length} 个`
+      + (out.marked.length ? `（${out.marked.join('、')}）` : '')
+      + `，无提示 ${out.quiet} 个（不代表有额度，保持原状态）`);
     return out;
   }
 
-  // 启动后 60 秒（视图逐个预热 + 页面加载完）先核一遍，之后每 5 分钟一遍；只增不清。
-  // 25s 太早：视图是一个个建的，最后几个还没建出来就核完了。
-  setTimeout(() => { auditQuota({ reason: '启动核对' }).catch(() => {}); }, 60000).unref();
-  setInterval(() => { auditQuota({ reason: '定时核对' }).catch(() => {}); }, 5 * 60 * 1000).unref();
+  /**
+   * 单号定向核对：只在「很久没有真实读数 + 马上要派重要任务」时用。
+   * 同一账号两次之间不得低于 QCFG.DIRECTED_GAP_MS（默认 30 分钟）。
+   */
+  async function checkQuotaOne({ id, reason = '定向核对', gap = QCFG.DIRECTED_GAP_MS } = {}) {
+    if (!id) return { ok: false, err: '缺少账号 id' };
+    const now = Date.now();
+    const gate = QSTATUS.directedAllowed(quotaAuditAt.get(id) || 0, now, gap);
+    if (!gate.allowed) return { ok: false, throttled: true, waitMs: gate.waitMs, reason };
+    quotaAuditAt.set(id, now);
+    const r = await auditQuota({ ids: [id], reason });
+    log(`[额度] 定向核对（${reason}）：${r.readings ? '读到真实读数' : '仍未采集到读数（不推断耗尽）'}`);
+    return { ok: true, ...r };
+  }
+
+  // 第 69 条：启动后 / 每 5 分钟的自动全量巡检已按重建版口径删除。
+  // 额度改由任务页被动采集（pipeline.collectQuotaOnTask）+ 手动核对 / 单号定向获得。
 
   // 标记「不能出片」的坏号：组织版「豆包工作」工作台 / 豆包明确回「当前界面不能生成视频」。
   // 只写运行期 badge（不落盘、不删号）：用户切回个人空间 / 重启后重新检测即可恢复。
@@ -431,6 +624,12 @@ function create(deps) {
     // 给调度层报「现在只开了哪个平台的开关」，用于把「等不到号」的原因说清楚
     activeProvider: activePlatform,
     markQuota,
+    // 第 69 条：被动采集（任务页上顺手读到的读数）、单号定向核对、四级状态查询
+    recordReading: recordQuotaReading,
+    recordEstimate: recordQuotaEstimate,
+    checkQuotaOne,
+    quotaStatusOf,
+    quotaCfg,
     markBadAccount,
     // 任务开始：把该账号页面「租」给后台执行窗口。
     // 注意：这里不再切换主窗口的显示账号——用户在看什么就看什么，互不干扰。
@@ -636,6 +835,10 @@ function create(deps) {
         ratio: params.ratio || '9:16',
         // 提示词来源：local=本地模板（默认）；doubao=先让豆包写一版再出片
         promptMode: params.promptMode === 'doubao' ? 'doubao' : 'local',
+        // 第 73 条：认不出品类时是否坚持用本地模板（默认 false = 自动转 AI 代写）
+        localStrict: params.localStrict === true,
+        // 第 73 条：场合（空 = 自动判定；否则强制指定，见 lib/occasion.js）
+        occasion: typeof params.occasion === 'string' ? params.occasion.slice(0, 32) : '',
         // 视频形态：空=自动匹配；否则强制指定（见 lib/formats.js 的 FORMATS.key）
         formatKey: typeof params.formatKey === 'string' ? params.formatKey.slice(0, 32) : '',
         // 用户可在新建任务时勾选：不出现字幕 / 不出现台词（勾上=true 表示不要）
@@ -938,7 +1141,9 @@ function create(deps) {
     const id = payload && payload.id;
     if (!id) return { ok: false, err: '缺少账号 id' };
     const on = !!payload.quota;
-    const ok = on ? markQuota(id, '手动标记：今日额度用完') : clearQuota(id, '手动解除标记');
+    const ok = on
+      ? markQuota(id, '手动标记：今日额度用完', { source: QCFG.SOURCES.MANUAL })
+      : clearQuota(id, '手动解除标记', { source: 'manual' });
     pushToRenderer('accounts:changed', { reason: 'manual-quota', id });
     return { ok: !!ok, quota: on, accounts: accountsForPipeline() };
   });
@@ -964,7 +1169,10 @@ function create(deps) {
   return {
     store, pipeline, config, setUiMode, isTasksMode: () => uiMode === 'tasks',
     pickDownloadPath, onDownloadDone, waitDownload, fetchToFile, recentMp4, findRecentDownload, pubTask, fileUrl,
-    accountsForPipeline, markBadAccount, auditQuota, clearQuota
+    accountsForPipeline, markBadAccount, auditQuota, clearQuota,
+    // 第 69 条：供 main.js / 自检取四级状态与账本
+    quotaStatusOf, quotaCfg, quotaSnapshot, recordQuotaReading, checkQuotaOne,
+    sweepQuotaExpiry, recordQuotaEstimate
   };
 }
 
