@@ -28,6 +28,8 @@ function resetCreate() {
   $('fRatio').value = '9:16';
   $('fOtherDuration').value = '10';
   $('fFormat').value = '';
+  if ($('fOccasion')) $('fOccasion').value = '';
+  if ($('fLocalStrict')) $('fLocalStrict').checked = false;
   $('fPromptMode').value = 'local';
   $('fNoText').checked = true;
   $('fNoVoice').checked = true;
@@ -90,7 +92,9 @@ function lookParams() {
     audience: ($('fAudience') && $('fAudience').value.trim()) || '',
     extra: ($('fExtra') && $('fExtra').value.trim()) || '',
     duration: Number(($('fDuration') && $('fDuration').value) || 15),
-    formatKey: ($('fFormat') && $('fFormat').value) || ''
+    formatKey: ($('fFormat') && $('fFormat').value) || '',
+    // 第 73 条：场合（空 = 自动判定，见 lib/occasion.js）
+    occasion: ($('fOccasion') && $('fOccasion').value) || ''
   };
 }
 function renderLookHint() {
@@ -133,7 +137,7 @@ function bindLookHint() {
   // 「补充要求」里写了「不用处理图片 / 不用写提示词 / 不用出视频」→ 自动取消对应勾选
   const ex = $('fExtra');
   if (ex) ex.addEventListener('input', syncSkippedFromExtra);
-  ['fFormat', 'fDuration'].forEach((id) => {
+  ['fFormat', 'fDuration', 'fOccasion'].forEach((id) => {
     const el = $(id); if (el) el.addEventListener('change', scheduleLook);
   });
 }
@@ -389,6 +393,9 @@ async function doCreate() {
         ratio: '9:16',
         formatKey: $('fFormat').value,
         promptMode: $('fPromptMode').value === 'doubao' ? 'doubao' : 'local',
+        // 第 73 条：场合强制指定 + 认不出品类时是否坚持本地模板
+        occasion: ($('fOccasion') && $('fOccasion').value) || '',
+        localStrict: !!($('fLocalStrict') && $('fLocalStrict').checked),
         // 环节开关（见 index.html #ckSteps）：三个全勾＝完整流水线
         doImage: $('fDoImage').checked,
         doPrompt: $('fDoPrompt').checked,
@@ -504,6 +511,14 @@ function renderTaskDetail(id) {
 
   const media = mediaHtml(t);
   const mediaItems = Array.isArray(t.media) ? t.media : [];
+  // 第 73 条：场合层决策摘要（自动词判 / 用户手动指定）
+  const occChip = (() => {
+    if (isOther) return '';
+    const o = t.promptMeta && t.promptMeta.occasion;
+    if (!o || !o.label) return '';
+    const tag = o.source === 'manual' ? '（手动指定）' : (o.source === 'word' ? '（商品词判定）' : '');
+    return '<span class="chip">场合：' + esc(o.label) + tag + '</span>';
+  })();
 
   box.innerHTML =
     '<div class="task-hero">' +
@@ -514,6 +529,7 @@ function renderTaskDetail(id) {
             '<span class="chip ' + stCls + '">' + stText + '</span>' +
             '<span class="chip accent">' + esc(kindLabel) + '</span>' +
             (isOther ? '' : '<span class="chip">' + esc(fmtName) + '</span>') +
+            occChip +
             '<span class="chip mono">' + esc(t.accountLabel || '未分配账号') + '</span>' +
             '<span class="chip">' + esc(fmtTime(t.createdAt)) + '</span>' +
           '</div>' +

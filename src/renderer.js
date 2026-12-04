@@ -358,7 +358,20 @@ function accRowEl(a) {
   // 核对只能读到页面上明确的提示，「页面没提示」不等于有额度，所以解封必须人工点。
   const sub = el.querySelector('.acc-sub');
   if (sub) {
-    sub.title = '右键：标记 / 解除「今日额度用完」';
+    // 第 69 条：四级额度状态只放 tooltip，列表里不堆数字；徽标只表达「能不能派单」
+    let qtip = '';
+    if (a.quotaLevel) {
+      const lv = a.quotaLevelLabel || a.quotaLevel;
+      const src = { passive: '被动采集', 'fail-signal': '失败信号', manual: '人工', estimate: '本地估算', none: '无读数' }[a.quotaSource] || a.quotaSource || '';
+      const at = a.quotaAt ? new Date(a.quotaAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+      qtip = ' · 额度：' + lv;
+      if (a.quotaRemaining != null) qtip += ' 剩 ' + a.quotaRemaining + (a.quotaLimit ? '/' + a.quotaLimit : '');
+      if (src) qtip += '（' + src + (at ? ' ' + at : '') + '）';
+      if (a.quotaLevel === 'exhausted' && a.quotaExpiresAt) {
+        qtip += ' · ' + new Date(a.quotaExpiresAt).toLocaleString('zh-CN', { hour12: false }) + ' 自动恢复';
+      }
+    }
+    sub.title = '右键：标记 / 解除「今日额度用完」' + qtip;
     sub.style.cursor = 'context-menu';
     sub.addEventListener('contextmenu', async (ev) => {
       ev.preventDefault();

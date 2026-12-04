@@ -55,7 +55,7 @@
       <div class="brand">
         <span class="brand-mark"><svg><use href="#i-bolt"/></svg></span>
         <span class="brand-name">Look</span><span class="brand-sub">视频生成 · AI 多开</span>
-        <span class="brand-badge" id="appVersion">v1.2.0</span>
+        <span class="brand-badge" id="appVersion">v1.3.0</span>
       </div>
     </div>
 
@@ -277,6 +277,45 @@
                 <option value="stack">堆量开箱 · 一整箱一整排，量就是说服力</option>
                 <option value="myth">答疑打假 · 当面回答"是不是智商税"</option>
               </optgroup>
+              <optgroup label="转化型形态（2026-12 新增）">
+                <option value="problem">痛点解决 · 先把麻烦演出来，再给它解法</option>
+                <option value="skeptic">怀疑转化 · 我本来不信，被自己的证据打脸</option>
+                <option value="unbox">开箱第一触感 · 撕膜、上手、第一眼质感</option>
+                <option value="versus">公平对比 · 左右同框，同一条件比一次</option>
+                <option value="routine">一天日常 · 早中晚，商品嵌进真实作息</option>
+                <option value="receipt">复购证据 · 空瓶、旧件、用了多久</option>
+                <option value="fiveways">一物多用 · 五种用法快切，价值感翻倍</option>
+                <option value="teardown">拆解看内部 · 敢拆开给人看结构</option>
+                <option value="blind">遮标盲测 · 遮住牌子，观众自己选</option>
+                <option value="stopmotion">定格动画 · 逐帧动起来的小奇观</option>
+                <option value="asmr">材质声音 · 摩擦、扣合、金属回弹</option>
+                <option value="factory">源头工厂 · 车间、质检、打包台</option>
+                <option value="reply">回应质疑 · 正面回答最刺的那条问题</option>
+                <option value="budget">算账性价比 · 把价格拆成每天多少钱</option>
+                <option value="shield">防护实测 · 脏东西泼上去，里面还是干净的</option>
+              </optgroup>
+            </select>
+          </label>
+          <label class="field">使用场合（决定场景与人物）
+            <select id="fOccasion">
+              <option value="" selected>自动判定 · 按商品名和卖点挑场合</option>
+              <option value="ball">舞会晚宴 · 大厅/宴会厅，晚礼服</option>
+              <option value="christmas">圣诞新年 · 节庆布置与暖光</option>
+              <option value="halloween">万圣 · 紫橙灯光与主题布置</option>
+              <option value="birthday">生日派对 · 气球墙与蛋糕桌</option>
+              <option value="wedding">婚礼 · 宴会厅或草坪</option>
+              <option value="stage">舞台 Cos · 追光与漫展</option>
+              <option value="kids">儿童场景 · 明亮、活泼</option>
+              <option value="commute">通勤 · 电梯/地铁/街口</option>
+              <option value="date">约会 · 咖啡馆/街角/餐厅</option>
+              <option value="evening">宴会礼服 · 签到墙/旋转楼梯</option>
+              <option value="banquet">宴请家宴 · 圆桌/餐桌热气</option>
+              <option value="solo">独酌微醺 · 暖灯与夜景</option>
+              <option value="friends">朋友小聚 · 吧台/露台/碰杯</option>
+              <option value="office">办公工位 · 桌面与屏幕光</option>
+              <option value="homewear">居家 · 床边/沙发/洗手台</option>
+              <option value="outdoor">户外露营 · 营地与自然光</option>
+              <option value="daily">日常 · 沿用商品原有场景</option>
             </select>
           </label>
           <label class="field">提示词来源
@@ -286,6 +325,7 @@
             </select>
           </label>
         </div>
+        <label class="ck" style="display:block;margin:-2px 0 6px"><input type="checkbox" id="fLocalStrict"> 认不出品类时也用本地模板（默认会自动转 AI 代写，让它看着图判断）</label>
         <div class="hint" id="formatHint">填上商品名和卖点，下面会即时给出「自动构思」匹配到的形态与调性；也可以在上面手动指定，调性会跟着形态自动适配。</div>
         <div class="ck-box" id="ckSteps" style="margin-top:8px">
           <b style="font-size:var(--fs-sm)">本次做哪些环节</b>
