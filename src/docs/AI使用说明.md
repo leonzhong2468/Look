@@ -24,7 +24,7 @@
 | 项 | 值 |
 |---|---|
 | 软件名 | Look |
-| 版本 | 1.2.0 |
+| 版本 | 1.3.0 |
 | 作者 | Leon（交流微信：leon2468tutu） |
 | 形态 | Electron 43 桌面程序，**免安装绿色版**（解压即用，不写注册表） |
 | 授权 | MIT，源码完全公开、可改、可二次分发 |
@@ -67,7 +67,7 @@ Look/
    │  ├─ references/third-party-craft.md   第三方技法融合记录（来源 / 许可 / 署名 / 注入点）
    │  └─ references/video-formats.md       形态库（**由代码生成**，改代码后重跑脚本）
    ├─ _refs/                  第三方仓库原文留档（不参与运行，只在改技法时查证）
-   ├─ _t/                     开发期自检脚本（不参与运行，需要 Node.js），共 29 套
+   ├─ _t/                     开发期自检脚本（不参与运行，需要 Node.js），共 39 套
    │  ├─ cover.js                 133 个全类目样本回归：不许有商品掉进「通用商品」
    │  ├─ check-prompt.js          252 组抽样 + 42 组全形态矩阵 + 极端输入，0 错误才算改完
    │  ├─ gen-formats-doc.js       把 lib/formats.js 渲染成 video-formats.md
