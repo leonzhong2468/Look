@@ -102,8 +102,10 @@ function makeDB({ msgs = null, mineText = '', mineImgs = null, noMine = false,
   return sandbox.window.__DB;
 }
 
-const INSTR = '【直接执行】请直接编辑我发的这张图并输出一张新图片（图生图）…';
-const NEEDLE = '【直接执行】';
+// 口径变更（第 65 条）：图生图指令改为「一条正面口语请求」，唯一指令源是
+// lib/prompt-builders.js 的 buildImagePrompt()，pipeline 只调用、不再拼【直接执行】前缀。
+const INSTR = '帮我把这张图直接编辑成白底商品图，把编辑好的新图片发给我…';
+const NEEDLE = '帮我把这张图直接编辑成白底商品图';
 
 console.log('1) 探针 lastMineHasImage：认 needle，定位「我那条」而不是「最后一条」');
 {
@@ -111,7 +113,7 @@ console.log('1) 探针 lastMineHasImage：认 needle，定位「我那条」而�
   const r = withImg.lastMineHasImage(NEEDLE);
   ok('消息里带图 → has=true', r && r.has === true, JSON.stringify(r));
   ok('顺带给出图片数量', r && r.n === 1, JSON.stringify(r));
-  ok('带回消息文字，便于日志定位', r && /直接执行/.test(r.text));
+  ok('带回消息文字，便于日志定位', r && /直接编辑成白底商品图/.test(r.text));
   ok('needle 命中 → matched=true', r && r.matched === true);
 
   ok('只有文字（图上丢了）→ has=false',
@@ -184,7 +186,7 @@ console.log('4) 静态检查：上传 → 过验证 → 重挂 → 提交 → �
   ok('单图：提交前先取「对话区大图」快照（图在气泡外也能靠差量判断）',
     /const imgBefore = await drv\.chatImages\(\)/.test(single));
   ok('单图：提交后校验消息带图（带 needle + 快照，20 秒窗口）',
-    /const withImg = await this\.waitMineHasImage\(drv, 20000, \{ needle: '【直接执行】', before: imgBefore \}\)/.test(single));
+    /const withImg = await this\.waitMineHasImage\(drv, 20000, \{ needle: '帮我把这张图直接编辑成白底商品图', before: imgBefore \}\)/.test(single));
   ok('单图：确认没带图才重发（requeue）',
     /图片没跟着消息发出去（第 /.test(single) && /e\.requeue = true/.test(single));
   ok('单图：重发有上限（最多 2 次），不会无限重排',
@@ -196,7 +198,7 @@ console.log('4) 静态检查：上传 → 过验证 → 重挂 → 提交 → �
     /上传后页面弹出图像验证，先等你过验证再发批量请求/.test(batch)
     && /const attached = await this\.ensureAttachment\(drv, t, imgs\.map/.test(batch));
   ok('批量：同样带 needle + 快照校验',
-    /this\.waitMineHasImage\(drv, 22000, \{ needle: '【直接执行】', before: imgBefore \}\)/.test(batch));
+    /this\.waitMineHasImage\(drv, 22000, \{ needle: '帮我把这些图一张一张编辑成白底商品图', before: imgBefore \}\)/.test(batch));
   ok('批量：确认没带图才重发（有上限）',
     /图片没跟着批量消息发出去（第 /.test(batch) && /已自动重试 2 次/.test(batch));
   ok('★ 批量：「读不到结构」不判失败',

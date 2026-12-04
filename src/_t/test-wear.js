@@ -32,7 +32,7 @@ console.log('1) 部位判定：鞋→脚、袜→小腿、面具→面部 …');
     ['保暖手套', 'hand'], ['情侣戒指', 'hand'], ['手镯', 'hand'],
     ['智能手表', 'wrist'],
     ['牛皮腰带', 'waist'],
-    ['厨房围裙', 'body'], ['连衣裙', 'body'], ['雨衣', 'body'],
+    ['厨房围裙', 'apron'], ['厨房袖套', 'forearm'], ['防水围兜', 'bib'], ['连衣裙', 'body'], ['雨衣', 'body'],
   ];
   let bad = [];
   for (const [name, want] of cases) {
@@ -50,7 +50,11 @@ console.log('1) 部位判定：鞋→脚、袜→小腿、面具→面部 …');
 console.log('2) 部位资料完整：动作 / 机位 / 位置 / 禁忌');
 {
   const keys = Object.keys(WEAR.PARTS);
-  ok('定义 11 个部位 + 1 个拖鞋变体（footOpen，无鞋带鞋舌）', keys.length === 12 && keys.indexOf('footOpen') >= 0, keys.join(','));
+  // 第 64 条：11 个基础部位 + 拖鞋变体 + 围裙（前身）/ 围兜（胸前）/ 袖套（小臂）
+  // 第 66 条：拖鞋再分居家（footSlipperIn）/ 外穿（footSlipperOut）两套，
+  // key 仍是 foot，只多 styleKey 给形态模板换措辞。
+  ok('定义 14 个部位 + 3 个拖鞋变体（footOpen/In/Out，无鞋带鞋舌）',
+    keys.length === 17 && ['footOpen', 'footSlipperIn', 'footSlipperOut'].every(k => keys.indexOf(k) >= 0), keys.join(','));
   const miss = [];
   for (const k of keys) {
     const p = WEAR.PARTS[k];
@@ -77,7 +81,7 @@ console.log('3) 形态标注：鞋 / 袜 / 面具 / 手套 / 帽 / 口罩 都有
   const want = {
     '鞋子': 'foot', '纯棉中筒袜': 'lowerleg', '万圣节面具': 'face',
     '保暖手套': 'hand', '棒球帽': 'head', '防晒面罩': 'face',
-    '厨房围裙': 'body', '防蓝光眼镜': 'eyes', '金项链': 'neck',
+    '厨房围裙': 'apron', '防蓝光眼镜': 'eyes', '金项链': 'neck',
   };
   const bad = [];
   for (const [name, part] of Object.entries(want)) {

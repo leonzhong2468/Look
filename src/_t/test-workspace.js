@@ -326,7 +326,9 @@ const PERSONAL = {
       has('drv.sendTextChecked(request') && has("label: '视频请求'"));
     ok('buildVideoRequest 首句是明确视频生成请求', has('请生成一个 ${dur} 秒 ${ratio} 竖屏的「${name}」带货 ai 视频'));
     ok('buildVideoRequest 用 extractShots 把脚本里的镜头逐条送进去（第 37 条）',
-      has('this.extractShots(t && t.prompt, 8, sellFirst)') && has('直接按下面这 ${shots.length} 个镜头拍'));
+      // 口径变更（第 73 条）：extractShots 增加第 4 参 opts.noHook（贴纸首条不叠加视觉钩子），
+      // 断言改为前缀匹配，仍要求逐条送镜头这件事本身存在。
+      has('this.extractShots(t && t.prompt, 8, sellFirst') && has('直接按下面这 ${shots.length} 个镜头拍'));
     ok('extractShots 支持「镜头 1：」「镜头 1（0-2s）…」两种写法',
       has('(?:镜头|第)') && has('{0,15}）|'));
     ok('extractShots 支持本地模板的百分比分镜（0%-11%（钩子）：景别｜运镜）',

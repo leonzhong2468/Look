@@ -138,17 +138,38 @@ console.log('3) 静态检查：巡检 / 手动核对 / 任务预检三条链路�
 
   ok('ext 有自动巡检 auditQuota', /async function auditQuota\(/.test(EXT_SRC));
   ok('ext 有解除标记 clearQuota（手动核对才解封）', /function clearQuota\(/.test(EXT_SRC));
-  ok('启动后先核一遍', /auditQuota\(\{ reason: '启动核对' \}\)/.test(EXT_SRC));
-  ok('每 5 分钟核一遍', /5 \* 60 \* 1000/.test(EXT_SRC) && /reason: '定时核对'/.test(EXT_SRC));
+  // ===== 口径变更（第 69 条，2026-12-04）：默认「启动核对 + 每 5 分钟全量巡检」已删除 =====
+  // 旧断言要求这两段定时器存在；新口径改为「任务页被动采集为主 + 手动全量 + 单号定向」。
+  // 这不是放宽：下面用「不存在自动巡检」+「两个新入口都在」+「解封仍只有两条可控路径」
+  // 三条反向/正向断言替代，覆盖强度高于原来的两条存在性断言。
+  ok('默认不再自动全量巡检（第 69 条：以被动采集为主）',
+    !/reason: '启动核对'/.test(EXT_SRC) && !/5 \* 60 \* 1000/.test(EXT_SRC));
+  ok('保留手动全量核对，且只读已存在的页面（不新建/不跳转）',
+    /reason: '手动核对'/.test(EXT_SRC) && /filter\(id => viewPool\.has\(id\)\)/.test(EXT_SRC));
   ok('核对只增不清：代码里已经没有 clearStale 开关', !/clearStale/.test(EXT_SRC));
-  ok('解封只有一个入口：人工点侧栏右键（accounts:setQuota → clearQuota）',
-    /accounts:setQuota/.test(EXT_SRC) && /\? markQuota\(id[^)]*\) : clearQuota\(id/.test(EXT_SRC));
+  ok('解封只有两条路：人工右键（manual）/ 到达重置点（auto-expire）',
+    /accounts:setQuota/.test(EXT_SRC)
+    && /clearQuota\(id, '手动解除标记', \{ source: 'manual' \}\)/.test(EXT_SRC)
+    && /clearQuota\(a\.id,[\s\S]{0,80}source: 'auto-expire'/.test(EXT_SRC));
   ok('巡检/核对里绝不解封（auditQuota 体内没有 clearQuota 调用）', (() => {
     const i = EXT_SRC.indexOf('async function auditQuota');
-    const j = EXT_SRC.indexOf('启动后 60 秒', i);
+    const j = EXT_SRC.indexOf('第 69 条：启动后 / 每 5 分钟', i);
     const body = EXT_SRC.slice(i, j > i ? j : i + 4000);
     return !/clearQuota\(/.test(body);
   })());
+  // ===== Look 独有逻辑：合并时必须保留，单独上断言 =====
+  ok('Look 独有：自建平台（WorkBuddy / 通用网页）不参与额度巡检',
+    /isDoubaoAccount\(acc\)/.test(EXT_SRC));
+  ok('Look 独有：保留旧「定时核对」理由下的 60s 节流判据',
+    /reason === '定时核对'[\s\S]{0,120}60000/.test(EXT_SRC));
+  ok('ext 暴露被动采集三接口（recordReading / checkQuotaOne / quotaStatusOf）',
+    /recordReading: recordQuotaReading/.test(EXT_SRC)
+    && /checkQuotaOne,/.test(EXT_SRC)
+    && /quotaStatusOf,/.test(EXT_SRC));
+  ok('driver 有 quotaMeter 包装（探针 v23 顺手读数）',
+    /async quotaMeter\(\)/.test(DRV_SRC) && /__DB\.quotaMeter/.test(DRV_SRC));
+  ok('单号定向核对受 30 分钟节流（QSTATUS.directedAllowed）',
+    /QSTATUS\.directedAllowed/.test(EXT_SRC));
   ok('preload 暴露 setQuota', /setQuota: \(id, quota\) => ipcRenderer\.invoke\('accounts:setQuota'/.test(PRELOAD_SRC));
   // Look 是自绘账号行（.acc-sub），右键同样能人工标记/解除
   ok('侧栏徽标右键可人工标记/解除', /addEventListener\('contextmenu'/.test(RENDER_SRC) && /setQuota\(a\.id/.test(RENDER_SRC));

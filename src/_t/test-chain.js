@@ -45,7 +45,9 @@ function run(name, opts = {}) {
 const CASES = [
   { n: '纯棉中筒袜', cat: 'apparel', wearPart: '小腿', audio: '' },
   { n: '万圣节面具', cat: 'festival', wearPart: '面部', audio: 'sfx' },
-  { n: '厨房围裙', cat: 'kitchen', wearPart: '全身', audio: 'bgm', noOutdoor: true },
+  // 口径变更（重建版第 64 条）：围裙是「前身系戴」，不再当连衣裙/全身；
+  // 禁令也从「不许户外」改成「不当裙子穿出门」（后厨、摊位、阳台、打扫现场都合理）。
+  { n: '厨房围裙', cat: 'kitchen', wearPart: '前身', audio: 'bgm', apronBan: true },
   { n: '拖把扫把收纳架', cat: 'home', wearPart: '', audio: '' },
   { n: '珍珠耳环', cat: 'jewelry', wearPart: '耳部', audio: 'bgm', earScale: true },
   { n: '蓝牙耳机', cat: 'digital', wearPart: '', audio: '' },
@@ -71,7 +73,7 @@ for (const c of CASES) {
   } else {
     ok(!/从第 1 个镜头起就有人体部位入画/.test(r.req) || c.n === '蓝牙耳机', `「${c.n}」非穿戴类不该强塞穿戴纪律`);
   }
-  if (c.noOutdoor) ok(/户外/.test(r.built.full) && /不要|禁止|避免/.test(r.built.full), '围裙提示词应有「不要穿到户外」类约束');
+  if (c.apronBan) ok(/裙子/.test(r.built.full) && /不要|禁止|避免/.test(r.built.full), '围裙提示词应有「不要当裙子穿出门」类约束（劳动场景仍允许）');
 }
 
 sec('2) 音频三档 → 本地提示词 / 首条请求 / 任务书 三处一致');
@@ -127,6 +129,7 @@ ok(!/全片只在|以场景纪律为准|场景纪律|最高优先级/.test(r1.re
 
 sec('4) 探针版本三处对齐');
 const promptSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'prompt.js'), 'utf-8');
+const promptSupportSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'prompt-support.js'), 'utf-8');
 const paSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'page-agent.js'), 'utf-8');
 const dvSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'driver.js'), 'utf-8');
 const vNum = (paSrc.match(/v:\s*(\d+)/) || [])[1];
@@ -153,7 +156,11 @@ const hookOf = (n) => {
 ok(/抽走/.test(hookOf('蓝牙耳机')), '耳机开场钩子是「噪音被抽走」那条（不是通用钩子）');
 ok(/吸走/.test(hookOf('吸尘器')), '吸尘器开场钩子是「碎屑被吸走」那条');
 ok(/踩进去|鞋底/.test(hookOf('运动鞋')), '鞋开场钩子是「踩进去那一下」那条');
-ok(promptSrc.includes('const HOOK_FORM_RULES'), 'prompt.js 必须有按形态的钩子表');
+// 第 74 条合并后 Look 的提示词层按职责拆成 prompt-data/prompt-support；
+// 断言改为语义口径：表里确实有 28 条形态钩子，且 pickHook 真的读它（不是只检查某一个文件里的字面写法）。
+const hookRules = require('../lib/prompt-data').HOOK_FORM_RULES;
+ok(Array.isArray(hookRules) && hookRules.length >= 28, '按形态的钩子表至少有 28 条（在 prompt-data 里，不再写死在 prompt.js）');
+ok(/HOOK_FORM_RULES/.test(promptSupportSrc) && /pickHook/.test(promptSupportSrc), 'pickHook 仍从同一张表按形态取开场钩子');
 // 「其他视频」的勾选在同一块表单里，也必须认 sfx / bgm，否则勾了等于没勾
 const otherSfx = prompt.buildOtherRequest({ videoKind: 't2v', prompt: '一个杯子转圈', duration: 10, ratio: '9:16', audio: 'sfx' }).request;
 const otherBgm = prompt.buildOtherRequest({ videoKind: 't2v', prompt: '一个杯子转圈', duration: 10, ratio: '9:16', audio: 'bgm' }).request;
