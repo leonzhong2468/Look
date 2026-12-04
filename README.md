@@ -8,6 +8,9 @@
 <p align="center">
   <img src="docs/screenshots/board.png" width="880" alt="主界面">
 </p>
+<p align="center">
+  <img src="docs/look-promo.gif" width="880" alt="Look 宣传视频（30 秒）">
+</p>
 
 > **English** — Look is a local AI video batch-production tool: turn a product image into a shoppable short video, with multi-instance task scheduling and workflow automation. It runs entirely on your own computer and calls no third-party APIs.
 
